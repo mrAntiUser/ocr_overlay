@@ -1,0 +1,6 @@
+numpy
+opencv-python
+psutil
+pywin32
+keyboard
+
