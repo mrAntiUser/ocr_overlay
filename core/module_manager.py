@@ -51,8 +51,14 @@ def build_app_controller(config: AppConfig) -> AppController:
     layout = DummyLayout()
     # For Cyrillic, you can point to a TTF/OTF with Cyrillic glyphs, e.g. "C:/Windows/Fonts/arial.ttf"
     renderer = BasicRenderer(font_path=r"C:/Windows/Fonts/arial.ttf")
-    # Temporarily save output to files instead of on-screen window.
-    output = FileOutput(directory="outputs")
+
+    if getattr(config, "output_backend", "file") == "overlay":
+        # Lazy import to avoid creating overlay resources when not needed.
+        from modules.output.overlay_window import OverlayWindow
+
+        output = OverlayWindow()
+    else:
+        output = FileOutput(directory="outputs")
 
     return AppController(
         screenshot=screenshot,

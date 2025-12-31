@@ -2,7 +2,7 @@
 """Abstract interfaces for all modules."""
 from abc import ABC, abstractmethod
 from typing import List
-from common.models import Screenshot, OCRResult, TextLayout
+from common.models import Screenshot, OCRResult, TextLayout, Rect
 
 
 class ScreenshotModule(ABC):
@@ -47,5 +47,9 @@ class RenderModule(ABC):
 
 class OutputModule(ABC):
     @abstractmethod
-    def show(self, image):
+    def show(self, image, window_rect: Rect | None):
+        pass
+
+    # Optional: show intermediate state
+    def show_loading(self, window_rect: Rect | None):
         pass

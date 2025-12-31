@@ -31,3 +31,6 @@ class AppConfig:
 
     # HuggingFace translation model id (используется, если выбран hf).
     hf_translation_model: str = "facebook/wmt19-en-ru"
+
+    # Output backend: "file" or "overlay".
+    output_backend: str = "overlay"

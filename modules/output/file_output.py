@@ -12,7 +12,7 @@ class FileOutput(OutputModule):
         self.directory = directory
         os.makedirs(self.directory, exist_ok=True)
 
-    def show(self, image):
+    def show(self, image, window_rect=None):
         if image is None:
             print("[output] No image to save.", flush=True)
             return
@@ -23,4 +23,8 @@ class FileOutput(OutputModule):
             print(f"[output] Saved image to {path}", flush=True)
         except Exception as exc:  # noqa: BLE001
             print(f"[output] Failed to save image: {exc}", flush=True)
+
+    def show_loading(self, window_rect=None):
+        # No-op for file output.
+        pass
 

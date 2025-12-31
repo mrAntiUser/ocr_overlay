@@ -48,9 +48,18 @@ class AppController:
             flush=True,
         )
 
+        # Show loading overlay immediately.
+        try:
+            self.output.show_loading(screenshot.window_rect)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[{datetime.now().strftime('%H:%M:%S.%f')[:-3]}] [app] Loading overlay failed: {exc}", flush=True)
+
         print(f"[{datetime.now().strftime('%H:%M:%S.%f')[:-3]}] [app] Running OCR ...", flush=True)
         ocr_result = self.ocr.recognize(screenshot)
         t_ocr = datetime.now()
+        if getattr(self.output, "cancel_requested", False):
+            print(f"[{datetime.now().strftime('%H:%M:%S.%f')[:-3]}] [app] Cancelled during OCR.")
+            return
         print(
             f"[{t_ocr.strftime('%H:%M:%S.%f')[:-3]}] [app] OCR done: elements={len(ocr_result.elements)}, "
             f"text_len={len(ocr_result.full_text) if ocr_result.full_text else 0}",
@@ -67,7 +76,10 @@ class AppController:
         img = self.renderer.render(screenshot, layouts)
 
         try:
-            self.output.show(img)
+            self.output.show(img, screenshot.window_rect)
+            if getattr(self.output, "cancel_requested", False):
+                print(f"[{datetime.now().strftime('%H:%M:%S.%f')[:-3]}] [app] Cancelled after render.")
+                return
         except Exception as exc:  # noqa: BLE001
             print(f"[{datetime.now().strftime('%H:%M:%S.%f')[:-3]}] [app] Output failed: {exc}", flush=True)
         t_done = datetime.now()
