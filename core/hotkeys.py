@@ -16,4 +16,8 @@ class HotkeyManager:
 
     def run_forever(self):
         """Block the main thread to keep hotkeys alive."""
-        keyboard.wait()
+        try:
+            while True:
+                keyboard.wait()
+        except KeyboardInterrupt:
+            return

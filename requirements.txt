@@ -3,4 +3,12 @@ opencv-python
 psutil
 pywin32
 keyboard
+pytesseract
+easyocr
+#argostranslate==1.9.6  # для Python <= 3.11 (на 3.12/3.13 нет колёс)
+transformers>=4.38.0
+torch>=2.1.0
+Pillow>=9.5.0
+sacremoses>=0.0.53
+dxcam
 

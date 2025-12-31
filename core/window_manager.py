@@ -1,7 +1,8 @@
 
 """Window discovery and active window handling."""
+import ctypes
 import psutil
-import win32con
+import pywintypes
 import win32gui
 import win32process
 
@@ -46,5 +47,46 @@ def find_window_by_exe(exe_name: str, title_hint: str | None = None) -> int | No
             return False  # stop enumeration
         return True
 
-    win32gui.EnumWindows(lambda hwnd, _: _enum(hwnd, _), None)
+    try:
+        win32gui.EnumWindows(_enum, None)
+    except pywintypes.error as exc:
+        # Gracefully handle enumeration errors (e.g., transient window issues).
+        return None
     return found["hwnd"]
+
+
+# --- Alternative finder mirroring the provided logic ---
+_GetWindowText = ctypes.windll.user32.GetWindowTextW
+_GetWindowTextLength = ctypes.windll.user32.GetWindowTextLengthW
+_IsWindowVisible = ctypes.windll.user32.IsWindowVisible
+
+
+def _get_pids_by_name(process_name: str) -> list[int]:
+    if not process_name:
+        return []
+    name = process_name.lower()
+    return [p.pid for p in psutil.process_iter() if name in p.name().lower()]
+
+
+def _get_hwnds_for_pid(pid: int) -> list[int]:
+    hwnds: list[int] = []
+
+    def callback(hwnd, _hwnds):
+        _, found_pid = win32process.GetWindowThreadProcessId(hwnd)
+        if pid == found_pid:
+            _hwnds.append(hwnd)
+        return True
+
+    win32gui.EnumWindows(callback, hwnds)
+    return hwnds
+
+
+def find_window_by_process_name(process_name: str) -> int | None:
+    """
+    Find first visible window for any process whose name contains process_name (case-insensitive).
+    """
+    for pid in _get_pids_by_name(process_name):
+        for hwnd in _get_hwnds_for_pid(pid):
+            if _IsWindowVisible(hwnd):
+                return hwnd
+    return None

@@ -1,5 +1,14 @@
 """Entry point for the OCR overlay preview."""
 import sys
+import warnings
+from pathlib import Path
+import threading
+
+# Ensure project root is on sys.path so that package imports work
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 from core.config import AppConfig
 from core.hotkeys import HotkeyManager
 from core.module_manager import build_app_controller
@@ -7,27 +16,51 @@ from core import window_manager
 
 
 def main():
+    # Suppress noisy torch pin_memory warnings when running on CPU-only.
+    warnings.filterwarnings("ignore", message=".*pin_memory.*")
+
     config = AppConfig()
     controller = build_app_controller(config)
     hotkeys = HotkeyManager()
+    processing_lock = threading.Lock()
+    is_processing = {"flag": False}
 
     def on_trigger():
-        hwnd = window_manager.find_window_by_exe(
-            exe_name=config.target_exe,
-            title_hint=config.window_title_hint,
-        )
-        if hwnd is None:
-            print(
-                f"Window for '{config.target_exe}' not found. "
-                "Open the app and try again."
-            )
-            return
+        with processing_lock:
+            if is_processing["flag"]:
+                print("Already processing, skip trigger.")
+                return
+            is_processing["flag"] = True
 
-        try:
-            controller.process(hwnd)
-            print("Captured and displayed frame.")
-        except Exception as exc:  # noqa: BLE001
-            print(f"Failed to capture: {exc}", file=sys.stderr)
+        def work():
+            try:
+                # If target_exe is empty/None, fallback to active window.
+                if not config.target_exe:
+                    hwnd = window_manager.get_active_window()
+                    print(f"Using active window hwnd={hwnd}")
+                else:
+                    hwnd = window_manager.find_window_by_process_name(config.target_exe)
+                    if hwnd is None:
+                        hwnd = window_manager.find_window_by_exe(
+                            exe_name=config.target_exe,
+                            title_hint=config.window_title_hint,
+                        )
+                if hwnd is None:
+                    print(
+                        f"Window for '{config.target_exe}' not found. "
+                        "Open the app and try again."
+                    )
+                    return
+
+                controller.process(hwnd)
+                print("Captured and displayed frame.")
+            except Exception as exc:  # noqa: BLE001
+                print(f"Failed to capture: {exc}", file=sys.stderr)
+            finally:
+                with processing_lock:
+                    is_processing["flag"] = False
+
+        threading.Thread(target=work, daemon=True).start()
 
     hotkeys.register(config.hotkey, on_trigger)
     print(f"Hotkey '{config.hotkey}' registered. Press it to capture.")

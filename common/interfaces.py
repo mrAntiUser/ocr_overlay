@@ -2,17 +2,20 @@
 """Abstract interfaces for all modules."""
 from abc import ABC, abstractmethod
 from typing import List
-from common.models import Screenshot, OCRResult
+from common.models import Screenshot, OCRResult, TextLayout
+
 
 class ScreenshotModule(ABC):
     @abstractmethod
     def capture(self, window_handle: int) -> Screenshot:
         pass
 
+
 class OCRModule(ABC):
     @abstractmethod
     def recognize(self, screenshot: Screenshot) -> OCRResult:
         pass
+
 
 class TranslationModule(ABC):
     @abstractmethod
@@ -24,6 +27,7 @@ class TranslationModule(ABC):
     ) -> List[str]:
         pass
 
+
 class LayoutModule(ABC):
     @abstractmethod
     def calculate(
@@ -31,13 +35,15 @@ class LayoutModule(ABC):
         screenshot: Screenshot,
         ocr_result: OCRResult,
         translations: List[str]
-    ):
+    ) -> List[TextLayout]:
         pass
+
 
 class RenderModule(ABC):
     @abstractmethod
-    def render(self, screenshot: Screenshot, layouts):
+    def render(self, screenshot: Screenshot, layouts: List[TextLayout]):
         pass
+
 
 class OutputModule(ABC):
     @abstractmethod

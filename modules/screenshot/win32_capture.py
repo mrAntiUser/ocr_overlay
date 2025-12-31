@@ -52,3 +52,5 @@ class Win32Screenshot(ScreenshotModule):
             window_rect=rect,
         )
 
+
+

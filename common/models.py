@@ -30,3 +30,11 @@ class TextElement:
 class OCRResult:
     elements: List[TextElement]
     full_text: str
+
+
+@dataclass
+class TextLayout:
+    text: str
+    bbox: Rect
+    font_size: float
+    line_spacing: float = 1.0
