@@ -4,11 +4,13 @@ Orchestrates workflow between modules.
 """
 import cv2
 from datetime import datetime
+from pathlib import Path
 from textwrap import wrap
 
 from common.interfaces import (
     ScreenshotModule,
     OCRModule,
+    TextGroupingModule,
     TranslationModule,
     LayoutModule,
     RenderModule,
@@ -20,21 +22,26 @@ class AppController:
         self,
         screenshot: ScreenshotModule,
         ocr: OCRModule,
+        text_grouping: TextGroupingModule,
         translator: TranslationModule,
         layout: LayoutModule,
         renderer: RenderModule,
         output: OutputModule,
+        debug: bool = False,
         source_lang: str | None = "en",
         target_lang: str = "ru",
     ):
         self.screenshot = screenshot
         self.ocr = ocr
+        self.text_grouping = text_grouping
         self.translator = translator
         self.layout = layout
         self.renderer = renderer
         self.output = output
+        self.debug = debug
         self.source_lang = source_lang
         self.target_lang = target_lang
+        self._debug_dir = Path(__file__).resolve().parents[1] / ".tmp"
 
     def process(self, window_handle: int):
         t0 = datetime.now()
@@ -47,6 +54,21 @@ class AppController:
             f"{screenshot.window_rect.width},{screenshot.window_rect.height})",
             flush=True,
         )
+
+        # In debug mode save raw capture image to .tmp for inspection.
+        if self.debug:
+            try:
+                self._debug_dir.mkdir(parents=True, exist_ok=True)
+                ts = t_cap.strftime("%Y%m%d_%H%M%S_%f")[:-3]
+                out_path = self._debug_dir / f"capture_{ts}.png"
+                if screenshot.image is not None:
+                    cv2.imwrite(str(out_path), screenshot.image)
+            except Exception as exc:  # noqa: BLE001
+                # Debug artifacts must never crash the pipeline.
+                print(
+                    f"[{datetime.now().strftime('%H:%M:%S.%f')[:-3]}] [app] Debug capture save failed: {exc}",
+                    flush=True,
+                )
 
         # Show loading overlay immediately.
         try:
@@ -66,10 +88,28 @@ class AppController:
             flush=True,
         )
 
-        # For debug now: use OCR text directly (no translation) to compute layouts.
-        translations = [e.text for e in ocr_result.elements]
+        print(f"[{datetime.now().strftime('%H:%M:%S.%f')[:-3]}] [app] Grouping OCR blocks ...", flush=True)
+        grouped_ocr = self.text_grouping.group(screenshot, ocr_result)
+        t_group = datetime.now()
+        print(
+            f"[{t_group.strftime('%H:%M:%S.%f')[:-3]}] [app] Grouping done: elements={len(grouped_ocr.elements)}",
+            flush=True,
+        )
+
+        texts = [e.text for e in grouped_ocr.elements]
+        if texts:
+            print(f"[{datetime.now().strftime('%H:%M:%S.%f')[:-3]}] [app] Translating ...", flush=True)
+        try:
+            translations = self.translator.translate_batch(
+                texts=texts,
+                source_lang=self.source_lang,
+                target_lang=self.target_lang,
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"[{datetime.now().strftime('%H:%M:%S.%f')[:-3]}] [app] Translation failed, fallback to OCR text: {exc}", flush=True)
+            translations = texts
         print(f"[{datetime.now().strftime('%H:%M:%S.%f')[:-3]}] [app] Calculating layout ...", flush=True)
-        layouts = self.layout.calculate(screenshot, ocr_result, translations)
+        layouts = self.layout.calculate(screenshot, grouped_ocr, translations)
 
         t_render = datetime.now()
         print(f"[{t_render.strftime('%H:%M:%S.%f')[:-3]}] [app] Rendering ...", flush=True)

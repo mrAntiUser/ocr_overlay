@@ -8,10 +8,13 @@ from modules.layout.dummy import DummyLayout
 from modules.ocr.dummy import DummyOCR
 from modules.ocr.easyocr_ocr import EasyOCREngine
 from modules.ocr.hf_trocr import HFTrocrOCR, HFTrocrConfig
+from modules.ocr.paddleocr_ocr import PaddleOCREngine
 from modules.ocr.tesseract_ocr import TesseractOCR
 from modules.output.file_output import FileOutput
 from modules.render.basic import BasicRenderer
 from modules.screenshot.composite import CompositeScreenshot
+from modules.text_grouping.dummy import DummyTextGrouping
+from modules.text_grouping.spatial import SpatialTextGrouping
 from modules.translation.dummy import DummyTranslator
 from modules.translation.hf_translator import HFTranslator
 
@@ -19,6 +22,7 @@ from modules.translation.hf_translator import HFTranslator
 def build_app_controller(config: AppConfig) -> AppController:
     """Create the app controller with default module implementations."""
     screenshot = CompositeScreenshot()
+    debug = getattr(config, "log_level", "info").lower() == "debug"
     if config.ocr_backend.lower() == "easyocr":
         ocr = EasyOCREngine(languages=["en", "ru"], gpu=False)
     elif config.ocr_backend.lower() == "hf_trocr":
@@ -27,8 +31,22 @@ def build_app_controller(config: AppConfig) -> AppController:
                 model_id=config.hf_ocr_model,
             )
         )
+    elif config.ocr_backend.lower() == "paddleocr":
+        # Note: PaddleOCR has different APIs across versions. Wrapper will adapt.
+        ocr = PaddleOCREngine(
+            lang=getattr(config, "paddleocr_lang", "ru"),
+            use_angle_cls=True,
+            use_gpu=False,
+            show_log=False,
+            debug=debug,
+        )
     else:
         ocr = TesseractOCR(lang="eng")
+
+    if getattr(config, "text_grouping_backend", "spatial").lower() == "dummy":
+        text_grouping = DummyTextGrouping()
+    else:
+        text_grouping = SpatialTextGrouping()
 
     if config.translation_backend.lower() == "argos":
         try:
@@ -63,10 +81,12 @@ def build_app_controller(config: AppConfig) -> AppController:
     return AppController(
         screenshot=screenshot,
         ocr=ocr,
+        text_grouping=text_grouping,
         translator=translator,
         layout=layout,
         renderer=renderer,
         output=output,
+        debug=debug,
         source_lang=config.source_lang,
         target_lang=config.target_lang,
     )

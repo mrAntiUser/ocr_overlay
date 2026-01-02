@@ -16,11 +16,18 @@ class AppConfig:
     # Window title substring to narrow down selection (optional).
     window_title_hint: str | None = None
 
-    # OCR backend: "tesseract", "easyocr", "hf_trocr".
-    ocr_backend: str = "easyocr"
+    # OCR backend: "tesseract", "easyocr", "hf_trocr", "paddleocr".
+    ocr_backend: str = "paddleocr"
+
+    # PaddleOCR language code (e.g. "en", "ru").
+    # For mixed EN+RU screens, "ru" is usually the better choice (Cyrillic + often OK on Latin).
+    paddleocr_lang: str = "ru"
 
     # Translation backend: "argos" (Python <=3.11) или "hf".
-    translation_backend: str = "hf"
+    translation_backend: str = "argos"
+
+    # Text grouping backend (между OCR и переводом): "dummy" или "spatial".
+    text_grouping_backend: str = "spatial"
 
     # Language codes for translation.
     source_lang: str | None = "en"
@@ -34,3 +41,6 @@ class AppConfig:
 
     # Output backend: "file" or "overlay".
     output_backend: str = "overlay"
+
+    # Logging level: "info" (default) or "debug" (info + extra debug actions).
+    log_level: str = "debug"

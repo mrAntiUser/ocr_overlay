@@ -17,6 +17,17 @@ class OCRModule(ABC):
         pass
 
 
+class TextGroupingModule(ABC):
+    """
+    Post-OCR module that groups OCR elements into higher-level blocks (lines/sentences),
+    preserving bounding boxes for later overlay positioning.
+    """
+
+    @abstractmethod
+    def group(self, screenshot: Screenshot, ocr_result: OCRResult) -> OCRResult:
+        pass
+
+
 class TranslationModule(ABC):
     @abstractmethod
     def translate_batch(
