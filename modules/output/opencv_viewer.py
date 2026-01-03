@@ -4,6 +4,7 @@ import time
 
 import cv2
 
+from core.logger import get_logger
 from common.interfaces import OutputModule
 
 
@@ -35,7 +36,7 @@ class OpenCVOutput(OutputModule):
         try:
             cv2.imshow(self.window_title, image)
         except Exception as exc:  # noqa: BLE001
-            print(f"[output] OpenCV show failed: {exc}", flush=True)
+            get_logger().warn("output", f"OpenCV show failed: {exc}")
 
     def close(self):
         self._running = False

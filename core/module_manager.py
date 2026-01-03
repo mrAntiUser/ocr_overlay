@@ -56,7 +56,10 @@ def build_app_controller(config: AppConfig) -> AppController:
                 "Argos translation selected, но пакет argostranslate не установлен. "
                 "Установите его (Python <=3.11) или смените translation_backend на 'hf'."
             ) from exc
-        translator = ArgosTranslator(auto_install=True)
+        translator = ArgosTranslator(
+            auto_install=True,
+            local_model_path=getattr(config, "argos_model_path", None),
+        )
     elif config.translation_backend.lower() == "hf":
         translator = HFTranslator(
             model_id=config.hf_translation_model,

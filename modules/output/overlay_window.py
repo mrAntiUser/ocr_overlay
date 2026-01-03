@@ -13,6 +13,7 @@ import traceback
 
 from common.interfaces import OutputModule
 from common.models import Rect
+from core.logger import get_logger
 
 
 def _bgra_from_bgr(img: np.ndarray) -> np.ndarray:
@@ -164,7 +165,7 @@ class OverlayWindow(OutputModule):
                 return 0
             self._apply_frame(hwnd, self._latest_frame, self._latest_rect)
         except Exception:
-            print("[overlay] Update failed:\n" + traceback.format_exc(), flush=True)
+            get_logger().error("overlay", "Update failed:\n" + traceback.format_exc())
         return 0
 
     def _ui_thread(self):
@@ -191,7 +192,7 @@ class OverlayWindow(OutputModule):
                 user32.TranslateMessage(ctypes.byref(msg))
                 user32.DispatchMessageW(ctypes.byref(msg))
         except Exception:
-            print("[overlay] UI thread failed:\n" + traceback.format_exc(), flush=True)
+            get_logger().error("overlay", "UI thread failed:\n" + traceback.format_exc())
 
     def show(self, image, window_rect: Rect | None):
         if image is None:
@@ -284,7 +285,7 @@ class OverlayWindow(OutputModule):
             if self.hwnd:
                 win32gui.PostMessage(self.hwnd, self.WM_UPDATE, 0, 0)
         except Exception as exc:  # noqa: BLE001
-            print(f"[overlay] show_loading failed: {exc}", flush=True)
+            get_logger().warn("overlay", f"show_loading failed: {exc}")
 
     def _ensure_thread(self):
         if self.hwnd and win32gui.IsWindow(self.hwnd):

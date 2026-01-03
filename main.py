@@ -11,6 +11,7 @@ if str(ROOT) not in sys.path:
 
 from core.config import AppConfig
 from core.hotkeys import HotkeyManager
+from core.logger import set_level, get_logger
 from core.module_manager import build_app_controller
 from core import window_manager
 
@@ -20,6 +21,8 @@ def main():
     warnings.filterwarnings("ignore", message=".*pin_memory.*")
 
     config = AppConfig()
+    set_level(getattr(config, "log_level", "info"))
+    log = get_logger()
     controller = build_app_controller(config)
     hotkeys = HotkeyManager()
     processing_lock = threading.Lock()
@@ -28,7 +31,7 @@ def main():
     def on_trigger():
         with processing_lock:
             if is_processing["flag"]:
-                print("Already processing, skip trigger.")
+                log.info("main", "Already processing, skip trigger.")
                 return
             is_processing["flag"] = True
 
@@ -37,7 +40,7 @@ def main():
                 # If target_exe is empty/None, fallback to active window.
                 if not config.target_exe:
                     hwnd = window_manager.get_active_window()
-                    print(f"Using active window hwnd={hwnd}")
+                    log.info("main", f"Using active window hwnd={hwnd}")
                 else:
                     hwnd = window_manager.find_window_by_process_name(config.target_exe)
                     if hwnd is None:
@@ -46,16 +49,13 @@ def main():
                             title_hint=config.window_title_hint,
                         )
                 if hwnd is None:
-                    print(
-                        f"Window for '{config.target_exe}' not found. "
-                        "Open the app and try again."
-                    )
+                    log.warn("main", f"Window for '{config.target_exe}' not found. Open the app and try again.")
                     return
 
                 controller.process(hwnd)
-                print("Captured and displayed frame.")
+                log.info("main", "Captured and displayed frame.")
             except Exception as exc:  # noqa: BLE001
-                print(f"Failed to capture: {exc}", file=sys.stderr)
+                log.error("main", f"Failed to capture: {exc}")
             finally:
                 with processing_lock:
                     is_processing["flag"] = False
@@ -63,8 +63,8 @@ def main():
         threading.Thread(target=work, daemon=True).start()
 
     hotkeys.register(config.hotkey, on_trigger)
-    print(f"Hotkey '{config.hotkey}' registered. Press it to capture.")
-    print("Press Ctrl+C in this console to quit.")
+    log.info("main", f"Hotkey '{config.hotkey}' registered. Press it to capture.")
+    log.info("main", "Press Ctrl+C in this console to quit.")
     hotkeys.run_forever()
 
 
