@@ -74,21 +74,29 @@ class BasicRenderer(RenderModule):
             if self.ft2:
                 font_height = max(12, int(layout.font_size))
                 try:
-                    # Center vertically using text size.
-                    (text_w, text_h), baseline = self.ft2.getTextSize(
-                        layout.text, fontHeight=font_height, thickness=-1
-                    )
-                    ty = y + (h + text_h - baseline) // 2
-                    self.ft2.putText(
-                        img,
-                        layout.text,
-                        (x + 5, ty),
-                        fontHeight=font_height,
-                        color=text_color,
-                        thickness=-1,
-                        line_type=cv2.LINE_AA,
-                        bottomLeftOrigin=False,
-                    )
+                    # Support multiline text by drawing each line separately.
+                    lines = (layout.text or "").splitlines() or [""]
+                    sizes = [self.ft2.getTextSize(line, fontHeight=font_height, thickness=-1) for line in lines]
+                    # Each size: ((w,h), baseline)
+                    line_heights = [whb[0][1] for whb in sizes]
+                    baselines = [whb[1] for whb in sizes]
+                    total_h = sum(line_heights) + int((len(lines) - 1) * font_height * (layout.line_spacing - 1.0))
+                    start_y = y + max(0, (h - total_h) // 2)
+
+                    cy = start_y
+                    for (line, ((_, lh), bl)) in zip(lines, sizes):
+                        ty = cy + lh  # baseline-ish
+                        self.ft2.putText(
+                            img,
+                            line,
+                            (x + 5, ty),
+                            fontHeight=font_height,
+                            color=text_color,
+                            thickness=-1,
+                            line_type=cv2.LINE_AA,
+                            bottomLeftOrigin=False,
+                        )
+                        cy += lh + int(font_height * (layout.line_spacing - 1.0))
                     continue
                 except Exception as exc:  # noqa: BLE001
                     get_logger().warn("render", f"FreeType draw failed, fallback to Hershey: {exc}")
@@ -103,28 +111,48 @@ class BasicRenderer(RenderModule):
                     if self.pil_font_path
                     else ImageFont.load_default()
                 )
-                bbox = draw.textbbox((0, 0), layout.text, font=font)
-                text_h = bbox[3] - bbox[1]
-                ty = y + (h - text_h) // 2
-                draw.text((x + 5, ty), layout.text, font=font, fill=text_color[::-1])  # PIL expects RGB
+                text = layout.text or ""
+                # Use multiline helpers when '\n' present.
+                if "\n" in text:
+                    bbox = draw.multiline_textbbox((0, 0), text, font=font, spacing=int(font_height * (layout.line_spacing - 1.0)))
+                    text_h = bbox[3] - bbox[1]
+                    ty = y + (h - text_h) // 2
+                    draw.multiline_text(
+                        (x + 5, ty),
+                        text,
+                        font=font,
+                        fill=text_color[::-1],
+                        spacing=int(font_height * (layout.line_spacing - 1.0)),
+                    )
+                else:
+                    bbox = draw.textbbox((0, 0), text, font=font)
+                    text_h = bbox[3] - bbox[1]
+                    ty = y + (h - text_h) // 2
+                    draw.text((x + 5, ty), text, font=font, fill=text_color[::-1])  # PIL expects RGB
                 img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
             except Exception as exc:  # noqa: BLE001
                 # Final fallback: Hershey (may show '?' if glyphs absent).
                 font = cv2.FONT_HERSHEY_SIMPLEX
                 font_scale = max(0.3, layout.font_size / 30.0)
                 thickness = max(1, int(layout.font_size / 15))
-                (tw, th), baseline = cv2.getTextSize(layout.text, font, font_scale, thickness)
-                ty = y + (h + th - baseline) // 2
-                cv2.putText(
-                    img,
-                    layout.text,
-                    (x + 5, ty),
-                    font,
-                    font_scale,
-                    text_color,
-                    thickness,
-                    lineType=cv2.LINE_AA,
-                )
+                lines = (layout.text or "").splitlines() or [""]
+                # Approx line height
+                (_, th), baseline = cv2.getTextSize("Ag", font, font_scale, thickness)
+                line_h = th + baseline
+                total_h = line_h * len(lines) + int((len(lines) - 1) * line_h * (layout.line_spacing - 1.0))
+                cy = y + max(0, (h - total_h) // 2) + th
+                for line in lines:
+                    cv2.putText(
+                        img,
+                        line,
+                        (x + 5, cy),
+                        font,
+                        font_scale,
+                        text_color,
+                        thickness,
+                        lineType=cv2.LINE_AA,
+                    )
+                    cy += line_h + int(line_h * (layout.line_spacing - 1.0))
 
         return img
 

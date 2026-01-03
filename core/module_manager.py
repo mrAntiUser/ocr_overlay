@@ -43,10 +43,14 @@ def build_app_controller(config: AppConfig) -> AppController:
     else:
         ocr = TesseractOCR(lang="eng")
 
+    merge_lines = bool(getattr(config, "merge_lines", True))
+    font_path = getattr(config, "font_path", r"C:/Windows/Fonts/arial.ttf")
+    autowrap_scale = float(getattr(config, "autowrap_multiline_font_scale", 0.5))
+
     if getattr(config, "text_grouping_backend", "spatial").lower() == "dummy":
         text_grouping = DummyTextGrouping()
     else:
-        text_grouping = SpatialTextGrouping()
+        text_grouping = SpatialTextGrouping(enable_paragraph_merge=merge_lines)
 
     if config.translation_backend.lower() == "argos":
         try:
@@ -65,13 +69,14 @@ def build_app_controller(config: AppConfig) -> AppController:
             model_id=config.hf_translation_model,
             source_lang=config.source_lang,
             target_lang=config.target_lang,
+            # If we merge multiple lines into one block (contains '\n'), preserve line breaks.
+            preserve_linebreaks=merge_lines,
         )
     else:
         translator = DummyTranslator()
 
-    layout = DummyLayout()
-    # For Cyrillic, you can point to a TTF/OTF with Cyrillic glyphs, e.g. "C:/Windows/Fonts/arial.ttf"
-    renderer = BasicRenderer(font_path=r"C:/Windows/Fonts/arial.ttf")
+    layout = DummyLayout(font_path=font_path, autowrap_multiline_font_scale=autowrap_scale)
+    renderer = BasicRenderer(font_path=font_path)
 
     if getattr(config, "output_backend", "file") == "overlay":
         # Lazy import to avoid creating overlay resources when not needed.

@@ -283,6 +283,16 @@ class AppController:
         log.info("app", "Rendering ...")
         img = self.renderer.render(screenshot, layouts)
 
+        # In debug mode save final rendered image to .tmp (same folder as OCR debug artifacts).
+        if self.debug:
+            try:
+                self._debug_dir.mkdir(parents=True, exist_ok=True)
+                out_path = self._debug_dir / f"result_{ts}.png"
+                if img is not None:
+                    cv2.imwrite(str(out_path), img)
+            except Exception as exc:  # noqa: BLE001
+                log.warn("app", f"Debug result save failed: {exc}")
+
         try:
             self.output.show(img, screenshot.window_rect)
             if getattr(self.output, "cancel_requested", False):

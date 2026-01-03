@@ -13,10 +13,17 @@ class HFTranslator(TranslationModule):
     Tries to force fast tokenizer to avoid python sentencepiece dependency.
     """
 
-    def __init__(self, model_id: str, source_lang: str | None = None, target_lang: str = "ru"):
+    def __init__(
+        self,
+        model_id: str,
+        source_lang: str | None = None,
+        target_lang: str = "ru",
+        preserve_linebreaks: bool = False,
+    ):
         self.model_id = model_id
         self.source_lang = source_lang
         self.target_lang = target_lang
+        self.preserve_linebreaks = preserve_linebreaks
 
         tokenizer = self._load_tokenizer(model_id)
 
@@ -66,6 +73,40 @@ class HFTranslator(TranslationModule):
         src = source_lang or self.source_lang
         tgt = target_lang or self.target_lang
 
-        outputs = self._pipe(texts, src_lang=src, tgt_lang=tgt)
-        return [item["translation_text"] for item in outputs]
+        if not self.preserve_linebreaks:
+            outputs = self._pipe(texts, src_lang=src, tgt_lang=tgt)
+            return [item["translation_text"] for item in outputs]
+
+        # NOTE: HF translation pipeline/tokenizers often normalize whitespace and may collapse '\n'
+        # into spaces. To preserve original line breaks for overlay layout, translate line-by-line
+        # and then re-join with '\n'.
+        # This keeps formatting stable at the cost of slightly less context across lines.
+        flattened: List[str] = []
+        mapping: List[List[int]] = []  # per input text -> indices in flattened
+
+        for t in texts:
+            lines = (t or "").split("\n")
+            idxs: List[int] = []
+            for line in lines:
+                if line.strip():
+                    idxs.append(len(flattened))
+                    flattened.append(line)
+                else:
+                    # empty/whitespace-only line: keep as empty placeholder (no translation call)
+                    idxs.append(-1)
+            mapping.append(idxs)
+
+        if flattened:
+            outputs = self._pipe(flattened, src_lang=src, tgt_lang=tgt)
+            translated_flat = [item["translation_text"] for item in outputs]
+        else:
+            translated_flat = []
+
+        rebuilt: List[str] = []
+        for idxs in mapping:
+            out_lines: List[str] = []
+            for i in idxs:
+                out_lines.append("" if i == -1 else translated_flat[i])
+            rebuilt.append("\n".join(out_lines))
+        return rebuilt
 

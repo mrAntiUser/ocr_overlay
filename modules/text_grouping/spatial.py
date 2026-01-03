@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from statistics import median
-from typing import List, Tuple
+from typing import List
 
 from common.interfaces import TextGroupingModule
 from common.models import OCRResult, Rect, Screenshot, TextElement
@@ -36,6 +36,14 @@ def _vertical_overlap_ratio(a: Rect, b: Rect) -> float:
     bottom = min(_rect_bottom(a), _rect_bottom(b))
     inter = max(0, bottom - top)
     denom = max(1, min(a.height, b.height))
+    return inter / denom
+
+
+def _horizontal_overlap_ratio(a: Rect, b: Rect) -> float:
+    left = max(a.x, b.x)
+    right = min(_rect_right(a), _rect_right(b))
+    inter = max(0, right - left)
+    denom = max(1, min(a.width, b.width))
     return inter / denom
 
 
@@ -86,6 +94,7 @@ class SpatialTextGrouping(TextGroupingModule):
     Simple spatial grouping:
     1) cluster elements into lines using y-center proximity + vertical overlap
     2) within each line, join neighbors if horizontal gap is small
+    3) optionally merge neighboring lines vertically into multi-line blocks ("paragraphs")
     """
 
     def __init__(
@@ -93,10 +102,17 @@ class SpatialTextGrouping(TextGroupingModule):
         min_vertical_overlap: float = 0.3,
         max_line_y_gap_ratio: float = 0.6,
         max_word_gap_ratio: float = 1.2,
+        # Paragraph merging tuning:
+        enable_paragraph_merge: bool = True,
+        max_paragraph_y_gap_ratio: float = 1.2,
+        min_paragraph_x_overlap: float = 0.35,
     ):
         self.min_vertical_overlap = min_vertical_overlap
         self.max_line_y_gap_ratio = max_line_y_gap_ratio
         self.max_word_gap_ratio = max_word_gap_ratio
+        self.enable_paragraph_merge = enable_paragraph_merge
+        self.max_paragraph_y_gap_ratio = max_paragraph_y_gap_ratio
+        self.min_paragraph_x_overlap = min_paragraph_x_overlap
 
     def _assign_to_line(self, lines: List[_LineCluster], elem: TextElement) -> None:
         best_idx = None
@@ -141,6 +157,94 @@ class SpatialTextGrouping(TextGroupingModule):
             groups.append(cur)
         return groups
 
+    def _chunks_to_multiline_blocks(self, chunks: List[TextElement]) -> List[TextElement]:
+        """
+        Merge line chunks vertically into paragraph-like blocks while preserving line breaks.
+        Output TextElement.text uses '\n' between original lines.
+        """
+        if not chunks:
+            return []
+        if not self.enable_paragraph_merge:
+            # No vertical merge: return as-is
+            return chunks
+
+        # Sort by vertical position then x.
+        chunks_sorted = sorted(chunks, key=lambda e: (e.bbox.y + e.bbox.height / 2, e.bbox.x))
+
+        blocks: List[List[TextElement]] = []
+        cur: List[TextElement] = []
+
+        def _should_merge(prev: TextElement, nxt: TextElement) -> bool:
+            # Vertical adjacency
+            gap = nxt.bbox.y - _rect_bottom(prev.bbox)
+            h_ref = max(1, int(max(prev.bbox.height, nxt.bbox.height)))
+            if gap > self.max_paragraph_y_gap_ratio * h_ref:
+                return False
+            # Must overlap in X to avoid merging separate columns
+            if _horizontal_overlap_ratio(prev.bbox, nxt.bbox) < self.min_paragraph_x_overlap:
+                return False
+            return True
+
+        for e in chunks_sorted:
+            if not cur:
+                cur = [e]
+                continue
+            prev = cur[-1]
+            if _should_merge(prev, e):
+                cur.append(e)
+            else:
+                blocks.append(cur)
+                cur = [e]
+        if cur:
+            blocks.append(cur)
+
+        merged: List[TextElement] = []
+        for block in blocks:
+            # Within block, rebuild visual lines (y-buckets), then join same-line chunks by space.
+            block_sorted = sorted(block, key=lambda e: (e.bbox.y + e.bbox.height / 2, e.bbox.x))
+            line_buckets: List[List[TextElement]] = []
+
+            for e in block_sorted:
+                placed = False
+                for bucket in line_buckets:
+                    # Same line if y-centers are close and overlap vertically
+                    ref = bucket[-1]
+                    y_gap = abs((e.bbox.y + e.bbox.height / 2) - (ref.bbox.y + ref.bbox.height / 2))
+                    h_ref = max(1, int(max(ref.bbox.height, e.bbox.height)))
+                    if y_gap <= 0.5 * h_ref and _vertical_overlap_ratio(ref.bbox, e.bbox) >= self.min_vertical_overlap:
+                        bucket.append(e)
+                        placed = True
+                        break
+                if not placed:
+                    line_buckets.append([e])
+
+            # Normalize each line: left-to-right join.
+            lines_text: List[str] = []
+            rects: List[Rect] = []
+            confs: List[float] = []
+            for bucket in line_buckets:
+                bucket = sorted(bucket, key=lambda e: e.bbox.x)
+                lines_text.append(_join_tokens([e.text for e in bucket]))
+                rects.extend([e.bbox for e in bucket])
+                confs.extend([float(e.confidence) for e in bucket])
+
+            text = "\n".join([t for t in lines_text if t.strip()]).strip()
+            if not text:
+                continue
+            rect = _rect_union(rects)
+            conf = sum(confs) / max(1, len(confs))
+            merged.append(
+                TextElement(
+                    text=text,
+                    bbox=rect,
+                    confidence=float(conf),
+                    level="group",
+                    language=None,
+                )
+            )
+
+        return merged
+
     def group(self, screenshot: Screenshot, ocr_result: OCRResult) -> OCRResult:
         # Normalize: keep only meaningful tokens
         elems = [
@@ -160,8 +264,8 @@ class SpatialTextGrouping(TextGroupingModule):
         # Sort lines top-to-bottom
         lines = sorted(lines, key=lambda ln: ln.y_center)
 
-        grouped: List[TextElement] = []
-        full_lines: List[str] = []
+        # Step A: build line chunks (single-line blocks)
+        chunks: List[TextElement] = []
 
         for ln in lines:
             # Within each line cluster, group into sentence-like blocks by x-gap
@@ -171,17 +275,19 @@ class SpatialTextGrouping(TextGroupingModule):
                 if not text:
                     continue
                 conf = sum(e.confidence for e in chunk) / max(1, len(chunk))
-                grouped.append(
+                chunks.append(
                     TextElement(
                         text=text,
                         bbox=rect,
                         confidence=float(conf),
-                        level="group",
+                        level="line",
                         language=None,
                     )
                 )
-                full_lines.append(text)
 
-        return OCRResult(elements=grouped, full_text="\n".join(full_lines))
+        # Step B: optionally merge vertically into multi-line blocks and preserve '\n'
+        grouped = self._chunks_to_multiline_blocks(chunks)
+        full_text = "\n\n".join([e.text for e in grouped if e.text]).strip()
+        return OCRResult(elements=grouped, full_text=full_text)
 
 
