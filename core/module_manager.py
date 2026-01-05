@@ -53,10 +53,17 @@ def build_app_controller(config: AppConfig) -> AppController:
         # Определяем устройство: "cuda" если GPU включен и доступен, иначе "cpu"
         import torch
         device = "cuda" if (use_gpu_ocr and torch.cuda.is_available()) else "cpu"
+        # Получаем параметры разбиения изображения из конфига (если есть)
+        split_image = bool(getattr(config, "hf_trocr_split_image", True))
+        max_image_size = int(getattr(config, "hf_trocr_max_image_size", 512))
+        overlap_pixels = int(getattr(config, "hf_trocr_overlap_pixels", 50))
         ocr = HFTrocrOCR(
             config=HFTrocrConfig(
                 model_id=config.hf_ocr_model,
                 device=device,
+                split_image=split_image,
+                max_image_size=max_image_size,
+                overlap_pixels=overlap_pixels,
             )
         )
     elif config.ocr_backend.lower() == "paddleocr":
