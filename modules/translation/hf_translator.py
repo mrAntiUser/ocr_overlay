@@ -19,7 +19,17 @@ class HFTranslator(TranslationModule):
         source_lang: str | None = None,
         target_lang: str = "ru",
         preserve_linebreaks: bool = False,
+        use_gpu: bool = False,
     ):
+        """Инициализирует переводчик на основе HuggingFace Transformers.
+        
+        Args:
+            model_id: Идентификатор модели из HuggingFace Hub
+            source_lang: Исходный язык (None = автоопределение)
+            target_lang: Целевой язык
+            preserve_linebreaks: Сохранять ли переносы строк при переводе
+            use_gpu: Использовать ли GPU (если доступен)
+        """
         self.model_id = model_id
         self.source_lang = source_lang
         self.target_lang = target_lang
@@ -27,7 +37,12 @@ class HFTranslator(TranslationModule):
 
         tokenizer = self._load_tokenizer(model_id)
 
-        device = 0 if torch.cuda.is_available() else -1
+        # Определяем устройство: GPU если включено и доступно, иначе CPU
+        if use_gpu and torch.cuda.is_available():
+            device = 0  # Первая GPU
+        else:
+            device = -1  # CPU
+
         model = AutoModelForSeq2SeqLM.from_pretrained(model_id)
 
         self._pipe = pipeline(

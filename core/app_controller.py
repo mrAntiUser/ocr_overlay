@@ -1,6 +1,7 @@
+"""Главный контроллер приложения.
 
-"""Main application controller.
-Orchestrates workflow between modules.
+Оркестрирует работу всех модулей: от захвата скриншота до отображения результата.
+Управляет последовательностью: захват -> OCR -> группировка -> перевод -> размещение -> рендеринг -> вывод.
 """
 import cv2
 from datetime import datetime
@@ -20,6 +21,18 @@ from common.interfaces import (
 )
 
 class AppController:
+    """Контроллер приложения, координирующий работу всех модулей.
+    
+    Управляет полным циклом обработки:
+    1. Захват скриншота (ScreenshotModule)
+    2. Распознавание текста (OCRModule)
+    3. Группировка текстовых элементов (TextGroupingModule)
+    4. Перевод текста (TranslationModule)
+    5. Расчёт размещения текста (LayoutModule)
+    6. Отрисовка результата (RenderModule)
+    7. Отображение результата (OutputModule)
+    """
+    
     def __init__(
         self,
         screenshot: ScreenshotModule,
@@ -33,6 +46,20 @@ class AppController:
         source_lang: str | None = "en",
         target_lang: str = "ru",
     ):
+        """Инициализирует контроллер приложения.
+        
+        Args:
+            screenshot: Модуль для захвата скриншотов окон
+            ocr: Модуль распознавания текста (OCR)
+            text_grouping: Модуль группировки текстовых элементов
+            translator: Модуль перевода текста
+            layout: Модуль расчёта размещения текста
+            renderer: Модуль отрисовки результата
+            output: Модуль вывода результата (overlay или файл)
+            debug: Включить режим отладки (сохранение промежуточных результатов)
+            source_lang: Исходный язык для перевода (None = автоопределение)
+            target_lang: Целевой язык для перевода
+        """
         self.screenshot = screenshot
         self.ocr = ocr
         self.text_grouping = text_grouping
@@ -55,10 +82,21 @@ class AppController:
         original_texts: list[str],
         translated_texts: list[str],
     ) -> None:
-        """
-        Save original/translated texts to a debug file.
-
-        Must never crash the pipeline.
+        """Сохраняет оригинальные и переведённые тексты в отладочный файл.
+        
+        Создаёт файл в .tmp/translation_{timestamp}.txt с парами оригинал->перевод.
+        Используется для анализа качества перевода и отладки.
+        
+        Args:
+            ts: Временная метка для имени файла
+            window_handle: Дескриптор окна (для информации в файле)
+            source_lang: Исходный язык
+            target_lang: Целевой язык
+            original_texts: Список оригинальных текстов
+            translated_texts: Список переведённых текстов
+        
+        Примечание: Эта функция никогда не должна вызывать исключения,
+        чтобы не прервать основной процесс обработки.
         """
         if not self.debug:
             return
@@ -110,11 +148,23 @@ class AppController:
         target_lang: str,
         original_texts: list[str],
     ) -> Path | None:
-        """
-        Create a debug translation file and write ORIGINAL section early.
-
-        This is useful if translation hangs: we still keep the OCR/grouped text.
-        Must never crash the pipeline.
+        """Создаёт отладочный файл перевода и записывает секцию ORIGINAL заранее.
+        
+        Это полезно, если перевод зависнет: мы всё равно сохраним OCR/сгруппированный текст.
+        Файл создаётся до начала перевода, чтобы сохранить данные даже при сбое.
+        
+        Args:
+            ts: Временная метка для имени файла
+            window_handle: Дескриптор окна (может быть None)
+            source_lang: Исходный язык
+            target_lang: Целевой язык
+            original_texts: Список оригинальных текстов для сохранения
+        
+        Returns:
+            Path к созданному файлу или None, если режим отладки выключен или произошла ошибка
+        
+        Примечание: Эта функция никогда не должна вызывать исключения,
+        чтобы не прервать основной процесс обработки.
         """
         if not self.debug:
             return None
@@ -157,10 +207,19 @@ class AppController:
         translated_texts: list[str],
         error: str | None = None,
     ) -> None:
-        """
-        Append TRANSLATED + PAIRS sections to an existing debug translation file.
-
-        Must never crash the pipeline.
+        """Добавляет секции TRANSLATED и PAIRS в существующий отладочный файл перевода.
+        
+        Используется после завершения перевода для дополнения файла, созданного
+        _debug_init_translation_file, результатами перевода.
+        
+        Args:
+            path: Путь к существующему отладочному файлу
+            original_texts: Список оригинальных текстов
+            translated_texts: Список переведённых текстов
+            error: Сообщение об ошибке (если перевод не удался)
+        
+        Примечание: Эта функция никогда не должна вызывать исключения,
+        чтобы не прервать основной процесс обработки.
         """
         if not self.debug:
             return
@@ -189,11 +248,22 @@ class AppController:
             get_logger().warn("app", f"Debug translation append failed: {exc}")
 
     def process(self, window_handle: int):
+        """Обрабатывает окно: захватывает скриншот и запускает полный цикл обработки.
+        
+        Args:
+            window_handle: Дескриптор окна для захвата (HWND в Windows)
+        
+        Процесс:
+        1. Захватывает скриншот окна
+        2. Вызывает _process_screenshot для полной обработки
+        """
         log = get_logger()
         t0 = datetime.now()
         log.info("app", f"Capturing window hwnd={window_handle} ...")
+        # Захватываем скриншот окна
         screenshot = self.screenshot.capture(window_handle)
         t_cap = datetime.now()
+        # Генерируем временную метку для отладочных файлов
         ts = t_cap.strftime("%Y%m%d_%H%M%S_%f")[:-3]
         log.info(
             "app",
@@ -201,6 +271,7 @@ class AppController:
             f"rect=({screenshot.window_rect.x},{screenshot.window_rect.y},"
             f"{screenshot.window_rect.width},{screenshot.window_rect.height})",
         )
+        # Запускаем полный цикл обработки скриншота
         self._process_screenshot(
             screenshot=screenshot,
             window_handle=window_handle,
@@ -211,9 +282,14 @@ class AppController:
         return
 
     def process_screenshot(self, screenshot, *, window_handle: int | None = None):
-        """
-        Process an already captured screenshot.
-        Used for capture_mode='region' where we first let user select a screen rectangle.
+        """Обрабатывает уже захваченный скриншот.
+        
+        Используется для capture_mode='region', где пользователь сначала выбирает
+        прямоугольную область на экране, а затем она обрабатывается.
+        
+        Args:
+            screenshot: Объект Screenshot с захваченным изображением
+            window_handle: Дескриптор окна (опционально, для отладки)
         """
         t0 = datetime.now()
         t_cap = datetime.now()
@@ -235,9 +311,21 @@ class AppController:
         t_cap: datetime,
         ts: str,
     ):
+        """Внутренний метод для полной обработки скриншота.
+        
+        Выполняет полный цикл: OCR -> группировка -> перевод -> размещение -> рендеринг -> вывод.
+        Измеряет время каждого этапа для логирования производительности.
+        
+        Args:
+            screenshot: Объект Screenshot с изображением
+            window_handle: Дескриптор окна (для отладки)
+            t0: Время начала обработки
+            t_cap: Время завершения захвата
+            ts: Временная метка для отладочных файлов
+        """
         log = get_logger()
 
-        # In debug mode save raw capture image to .tmp for inspection.
+        # В режиме отладки сохраняем исходный скриншот в .tmp для проверки
         if self.debug:
             try:
                 self._debug_dir.mkdir(parents=True, exist_ok=True)
@@ -245,18 +333,20 @@ class AppController:
                 if screenshot.image is not None:
                     cv2.imwrite(str(out_path), screenshot.image)
             except Exception as exc:  # noqa: BLE001
-                # Debug artifacts must never crash the pipeline.
+                # Отладочные артефакты никогда не должны прерывать основной процесс
                 log.warn("app", f"Debug capture save failed: {exc}")
 
-        # Show loading overlay immediately.
+        # Показываем индикатор загрузки сразу же
         try:
             self.output.show_loading(screenshot.window_rect)
         except Exception as exc:  # noqa: BLE001
             log.warn("app", f"Loading overlay failed: {exc}")
 
+        # Этап 1: Распознавание текста (OCR)
         log.info("app", "Running OCR ...")
         ocr_result = self.ocr.recognize(screenshot)
         t_ocr = datetime.now()
+        # Проверяем, не отменил ли пользователь операцию
         if getattr(self.output, "cancel_requested", False):
             log.warn("app", "Cancelled during OCR.")
             return
@@ -266,16 +356,19 @@ class AppController:
             f"text_len={len(ocr_result.full_text) if ocr_result.full_text else 0}",
         )
 
+        # Этап 2: Группировка текстовых элементов
         log.info("app", "Grouping OCR blocks ...")
         grouped_ocr = self.text_grouping.group(screenshot, ocr_result)
         t_group = datetime.now()
         log.info("app", f"Grouping done: elements={len(grouped_ocr.elements)}")
 
+        # Этап 3: Перевод текста
         texts = [e.text for e in grouped_ocr.elements]
         if texts:
             log.info("app", "Translating ...")
 
         t_trans_start = datetime.now()
+        # Создаём отладочный файл до перевода (на случай зависания)
         debug_translation_path = self._debug_init_translation_file(
             ts=ts,
             window_handle=window_handle,
@@ -285,18 +378,20 @@ class AppController:
         )
         translation_error: str | None = None
         try:
+            # Выполняем пакетный перевод всех текстов
             translations = self.translator.translate_batch(
                 texts=texts,
                 source_lang=self.source_lang,
                 target_lang=self.target_lang,
             )
         except Exception as exc:  # noqa: BLE001
+            # При ошибке перевода используем оригинальный текст
             translation_error = str(exc)
             log.warn("app", f"Translation failed, fallback to OCR text: {exc}")
             translations = texts
         t_trans = datetime.now()
 
-        # In debug mode persist original+translated (independent of translation backend).
+        # Сохраняем результаты перевода в отладочный файл
         if debug_translation_path is not None:
             self._debug_append_translation_file(
                 path=debug_translation_path,
@@ -305,6 +400,7 @@ class AppController:
                 error=translation_error,
             )
         else:
+            # Если файл не был создан заранее, создаём его сейчас
             self._debug_save_translation(
                 ts=ts,
                 window_handle=window_handle,
@@ -313,14 +409,17 @@ class AppController:
                 original_texts=texts,
                 translated_texts=translations,
             )
+        
+        # Этап 4: Расчёт размещения текста
         log.info("app", "Calculating layout ...")
         layouts = self.layout.calculate(screenshot, grouped_ocr, translations)
 
+        # Этап 5: Отрисовка результата
         t_layout = datetime.now()
         log.info("app", "Rendering ...")
         img = self.renderer.render(screenshot, layouts)
 
-        # In debug mode save final rendered image to .tmp (same folder as OCR debug artifacts).
+        # В режиме отладки сохраняем финальное изображение в .tmp
         if self.debug:
             try:
                 self._debug_dir.mkdir(parents=True, exist_ok=True)
@@ -330,13 +429,17 @@ class AppController:
             except Exception as exc:  # noqa: BLE001
                 log.warn("app", f"Debug result save failed: {exc}")
 
+        # Этап 6: Отображение результата
         try:
             self.output.show(img, screenshot.window_rect)
+            # Проверяем, не отменил ли пользователь операцию
             if getattr(self.output, "cancel_requested", False):
                 log.warn("app", "Cancelled after render.")
                 return
         except Exception as exc:  # noqa: BLE001
             log.error("app", f"Output failed: {exc}")
+        
+        # Логируем время выполнения каждого этапа
         t_done = datetime.now()
         log.info(
             "app",

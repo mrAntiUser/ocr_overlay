@@ -1,6 +1,7 @@
+"""Менеджер модулей.
 
-"""Module manager.
-Responsible for wiring implementations to interfaces.
+Отвечает за создание и подключение конкретных реализаций модулей к интерфейсам.
+На основе конфигурации выбирает нужные реализации и создаёт контроллер приложения.
 """
 from core.app_controller import AppController
 from core.config import AppConfig
@@ -20,38 +21,73 @@ from modules.translation.hf_translator import HFTranslator
 
 
 def build_app_controller(config: AppConfig) -> AppController:
-    """Create the app controller with default module implementations."""
+    """Создаёт контроллер приложения с реализациями модулей на основе конфигурации.
+    
+    Функция-фабрика, которая:
+    1. Читает параметры из конфигурации
+    2. Создаёт соответствующие реализации модулей (OCR, перевод, группировка и т.д.)
+    3. Собирает их в контроллер приложения
+    
+    Args:
+        config: Конфигурация приложения с параметрами выбора модулей
+    
+    Returns:
+        AppController с настроенными модулями
+    
+    Raises:
+        RuntimeError: Если выбранный модуль не может быть создан (например, отсутствуют зависимости)
+    """
+    # Создаём модуль захвата скриншотов (использует несколько методов с fallback)
     screenshot = CompositeScreenshot()
+    # Определяем режим отладки из уровня логирования
     debug = getattr(config, "log_level", "info").lower() == "debug"
+    
+    # Получаем настройку использования GPU для OCR
+    use_gpu_ocr = bool(getattr(config, "use_gpu_ocr", False))
+    
+    # Создаём модуль OCR в зависимости от выбранного бэкенда
     if config.ocr_backend.lower() == "easyocr":
-        ocr = EasyOCREngine(languages=["en", "ru"], gpu=False)
+        ocr = EasyOCREngine(languages=["en", "ru"], gpu=use_gpu_ocr)
     elif config.ocr_backend.lower() == "hf_trocr":
+        # HuggingFace TrOCR (нейросетевая модель)
+        # Определяем устройство: "cuda" если GPU включен и доступен, иначе "cpu"
+        import torch
+        device = "cuda" if (use_gpu_ocr and torch.cuda.is_available()) else "cpu"
         ocr = HFTrocrOCR(
             config=HFTrocrConfig(
                 model_id=config.hf_ocr_model,
+                device=device,
             )
         )
     elif config.ocr_backend.lower() == "paddleocr":
-        # Note: PaddleOCR has different APIs across versions. Wrapper will adapt.
+        # PaddleOCR (рекомендуется, хорошая поддержка кириллицы)
+        # Примечание: PaddleOCR имеет разные API в разных версиях. Обёртка адаптируется автоматически.
         ocr = PaddleOCREngine(
             lang=getattr(config, "paddleocr_lang", "ru"),
-            use_angle_cls=True,
-            use_gpu=False,
-            show_log=False,
-            debug=debug,
+            use_angle_cls=True,  # Использовать классификацию угла наклона текста
+            use_gpu=use_gpu_ocr,  # Использовать GPU, если включено в конфигурации
+            show_log=False,  # Не показывать логи PaddleOCR
+            debug=debug,  # Режим отладки для сохранения промежуточных результатов
         )
     else:
+        # Tesseract OCR (классический вариант, требует установки Tesseract)
+        # Tesseract не поддерживает GPU напрямую через этот интерфейс
         ocr = TesseractOCR(lang="eng")
 
+    # Параметры для группировки и размещения текста
     merge_lines = bool(getattr(config, "merge_lines", True))
     font_path = getattr(config, "font_path", r"C:/Windows/Fonts/arial.ttf")
     autowrap_scale = float(getattr(config, "autowrap_multiline_font_scale", 0.5))
 
+    # Создаём модуль группировки текста
     if getattr(config, "text_grouping_backend", "spatial").lower() == "dummy":
+        # Без группировки - каждый элемент обрабатывается отдельно
         text_grouping = DummyTextGrouping()
     else:
+        # Пространственная группировка - объединяет близкие элементы
         text_grouping = SpatialTextGrouping(enable_paragraph_merge=merge_lines)
 
+    # Создаём модуль перевода в зависимости от выбранного бэкенда
     if config.translation_backend.lower() == "argos":
         try:
             from modules.translation.argos import ArgosTranslator
@@ -60,30 +96,40 @@ def build_app_controller(config: AppConfig) -> AppController:
                 "Argos translation selected, но пакет argostranslate не установлен. "
                 "Установите его (Python <=3.11) или смените translation_backend на 'hf'."
             ) from exc
+        # Argos Translate (локальный перевод, работает офлайн)
         translator = ArgosTranslator(
-            auto_install=True,
-            local_model_path=getattr(config, "argos_model_path", None),
+            auto_install=True,  # Автоматически устанавливать модели при отсутствии
+            local_model_path=getattr(config, "argos_model_path", None),  # Путь к локальной модели
         )
     elif config.translation_backend.lower() == "hf":
+        # HuggingFace Transformers (нейросетевые модели перевода)
+        # Получаем настройку использования GPU для перевода
+        use_gpu_translation = bool(getattr(config, "use_gpu_translation", False))
         translator = HFTranslator(
             model_id=config.hf_translation_model,
             source_lang=config.source_lang,
             target_lang=config.target_lang,
-            # If we merge multiple lines into one block (contains '\n'), preserve line breaks.
+            # Если мы объединяем несколько строк в один блок (содержит '\n'), сохраняем переносы строк
             preserve_linebreaks=merge_lines,
+            use_gpu=use_gpu_translation,  # Использовать GPU, если включено в конфигурации
         )
     else:
+        # Заглушка - возвращает оригинальный текст без перевода
         translator = DummyTranslator()
 
+    # Создаём модуль расчёта размещения текста
     layout = DummyLayout(font_path=font_path, autowrap_multiline_font_scale=autowrap_scale)
+    # Создаём модуль отрисовки результата
     renderer = BasicRenderer(font_path=font_path)
 
+    # Создаём модуль вывода результата
     if getattr(config, "output_backend", "file") == "overlay":
-        # Lazy import to avoid creating overlay resources when not needed.
+        # Отложенный импорт, чтобы не создавать ресурсы overlay, если они не нужны
         from modules.output.overlay_window import OverlayWindow
-
+        # Оверлей поверх окна (прозрачное наложение)
         output = OverlayWindow()
     else:
+        # Сохранение в файлы изображений
         output = FileOutput(directory="outputs")
 
     return AppController(

@@ -1,5 +1,8 @@
+"""Обнаружение окон и работа с активным окном.
 
-"""Window discovery and active window handling."""
+Этот модуль предоставляет функции для поиска окон по имени процесса,
+заголовку и получения активного окна в Windows.
+"""
 import ctypes
 import psutil
 import pywintypes
@@ -8,23 +11,42 @@ import win32process
 
 
 def get_active_window() -> int:
-    """Return handle of active window."""
+    """Возвращает дескриптор активного (находящегося в фокусе) окна.
+    
+    Returns:
+        Дескриптор окна (HWND) или 0, если окно не найдено
+    """
     return win32gui.GetForegroundWindow()
 
 
 def _matches_window(hwnd: int, exe_name: str, title_hint: str | None) -> bool:
-    """Return True if hwnd belongs to the given exe and matches optional title hint."""
+    """Проверяет, соответствует ли окно заданным критериям.
+    
+    Args:
+        hwnd: Дескриптор окна для проверки
+        exe_name: Имя исполняемого файла процесса (например, "notepad.exe")
+        title_hint: Подстрока в заголовке окна (опционально)
+    
+    Returns:
+        True, если окно видимо, принадлежит указанному процессу и (если указан)
+        содержит подстроку в заголовке
+    """
+    # Проверяем видимость окна
     if not win32gui.IsWindowVisible(hwnd):
         return False
 
+    # Получаем PID процесса, которому принадлежит окно
     _, pid = win32process.GetWindowThreadProcessId(hwnd)
     try:
         process = psutil.Process(pid)
+        # Сравниваем имя процесса (без учёта регистра)
         if process.name().lower() != exe_name.lower():
             return False
     except (psutil.NoSuchProcess, psutil.AccessDenied):
+        # Если процесс недоступен или не существует, пропускаем
         return False
 
+    # Если указан заголовок, проверяем его
     if title_hint:
         title = win32gui.GetWindowText(hwnd)
         if title_hint.lower() not in title.lower():
@@ -34,23 +56,30 @@ def _matches_window(hwnd: int, exe_name: str, title_hint: str | None) -> bool:
 
 
 def find_window_by_exe(exe_name: str, title_hint: str | None = None) -> int | None:
-    """
-    Find the first top-level window handle that belongs to the given exe.
-
-    Returns None if nothing is found.
+    """Находит первое видимое окно верхнего уровня, принадлежащее указанному процессу.
+    
+    Перебирает все окна в системе и возвращает первое, соответствующее критериям.
+    
+    Args:
+        exe_name: Имя исполняемого файла процесса (например, "notepad.exe")
+        title_hint: Подстрока в заголовке окна для уточнения выбора (опционально)
+    
+    Returns:
+        Дескриптор окна (HWND) или None, если окно не найдено
     """
     found = {"hwnd": None}
 
     def _enum(hwnd, _):
+        """Callback для перечисления окон."""
         if _matches_window(hwnd, exe_name, title_hint):
             found["hwnd"] = hwnd
-            return False  # stop enumeration
-        return True
+            return False  # Останавливаем перечисление
+        return True  # Продолжаем перечисление
 
     try:
         win32gui.EnumWindows(_enum, None)
     except pywintypes.error as exc:
-        # Gracefully handle enumeration errors (e.g., transient window issues).
+        # Корректно обрабатываем ошибки перечисления (например, проблемы с временными окнами)
         return None
     return found["hwnd"]
 
