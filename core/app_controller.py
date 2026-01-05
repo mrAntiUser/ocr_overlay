@@ -105,7 +105,7 @@ class AppController:
         self,
         *,
         ts: str,
-        window_handle: int,
+        window_handle: int | None,
         source_lang: str | None,
         target_lang: str,
         original_texts: list[str],
@@ -129,9 +129,11 @@ class AppController:
             tgt = target_lang or ""
             translator_name = type(self.translator).__name__ if self.translator is not None else ""
 
+            hwnd_str = "" if window_handle is None else str(window_handle)
+
             with out_path.open("w", encoding="utf-8") as f:
                 f.write(f"timestamp: {ts}\n")
-                f.write(f"hwnd: {window_handle}\n")
+                f.write(f"hwnd: {hwnd_str}\n")
                 f.write(f"translator: {translator_name}\n")
                 f.write(f"source_lang: {src}\n")
                 f.write(f"target_lang: {tgt}\n")
@@ -199,6 +201,41 @@ class AppController:
             f"rect=({screenshot.window_rect.x},{screenshot.window_rect.y},"
             f"{screenshot.window_rect.width},{screenshot.window_rect.height})",
         )
+        self._process_screenshot(
+            screenshot=screenshot,
+            window_handle=window_handle,
+            t0=t0,
+            t_cap=t_cap,
+            ts=ts,
+        )
+        return
+
+    def process_screenshot(self, screenshot, *, window_handle: int | None = None):
+        """
+        Process an already captured screenshot.
+        Used for capture_mode='region' where we first let user select a screen rectangle.
+        """
+        t0 = datetime.now()
+        t_cap = datetime.now()
+        ts = t_cap.strftime("%Y%m%d_%H%M%S_%f")[:-3]
+        self._process_screenshot(
+            screenshot=screenshot,
+            window_handle=window_handle,
+            t0=t0,
+            t_cap=t_cap,
+            ts=ts,
+        )
+
+    def _process_screenshot(
+        self,
+        *,
+        screenshot,
+        window_handle: int | None,
+        t0: datetime,
+        t_cap: datetime,
+        ts: str,
+    ):
+        log = get_logger()
 
         # In debug mode save raw capture image to .tmp for inspection.
         if self.debug:

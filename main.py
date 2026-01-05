@@ -14,6 +14,7 @@ from core.hotkeys import HotkeyManager
 from core.logger import set_level, get_logger
 from core.module_manager import build_app_controller
 from core import window_manager
+from modules.screenshot.region_selector import RegionSelector
 
 
 def main():
@@ -24,6 +25,7 @@ def main():
     set_level(getattr(config, "log_level", "info"))
     log = get_logger()
     controller = build_app_controller(config)
+    region_selector = RegionSelector()
     hotkeys = HotkeyManager()
     processing_lock = threading.Lock()
     is_processing = {"flag": False}
@@ -37,23 +39,40 @@ def main():
 
         def work():
             try:
-                # If target_exe is empty/None, fallback to active window.
-                if not config.target_exe:
-                    hwnd = window_manager.get_active_window()
-                    log.info("main", f"Using active window hwnd={hwnd}")
-                else:
-                    hwnd = window_manager.find_window_by_process_name(config.target_exe)
-                    if hwnd is None:
-                        hwnd = window_manager.find_window_by_exe(
-                            exe_name=config.target_exe,
-                            title_hint=config.window_title_hint,
-                        )
-                if hwnd is None:
-                    log.warn("main", f"Window for '{config.target_exe}' not found. Open the app and try again.")
-                    return
+                if getattr(config, "capture_mode", "window").lower() == "region":
+                    sel = region_selector.select()
+                    if sel is None:
+                        log.info("main", "Region selection cancelled.")
+                        return
+                    from common.models import Screenshot
 
-                controller.process(hwnd)
-                log.info("main", "Captured and displayed frame.")
+                    screenshot = Screenshot(
+                        image=sel.image_bgr,
+                        width=sel.rect.width,
+                        height=sel.rect.height,
+                        scale=1.0,
+                        window_rect=sel.rect,
+                    )
+                    controller.process_screenshot(screenshot, window_handle=None)
+                    log.info("main", "Captured region and displayed frame.")
+                else:
+                    # If target_exe is empty/None, fallback to active window.
+                    if not config.target_exe:
+                        hwnd = window_manager.get_active_window()
+                        log.info("main", f"Using active window hwnd={hwnd}")
+                    else:
+                        hwnd = window_manager.find_window_by_process_name(config.target_exe)
+                        if hwnd is None:
+                            hwnd = window_manager.find_window_by_exe(
+                                exe_name=config.target_exe,
+                                title_hint=config.window_title_hint,
+                            )
+                    if hwnd is None:
+                        log.warn("main", f"Window for '{config.target_exe}' not found. Open the app and try again.")
+                        return
+
+                    controller.process(hwnd)
+                    log.info("main", "Captured and displayed frame.")
             except Exception as exc:  # noqa: BLE001
                 log.error("main", f"Failed to capture: {exc}")
             finally:

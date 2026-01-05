@@ -16,6 +16,9 @@ class AppConfig:
     # Window title substring to narrow down selection (optional).
     window_title_hint: str | None = None
 
+    # Capture mode: "window" (current behavior) or "region" (user selects rectangle on screen).
+    capture_mode: str = "region"
+
     # OCR backend: "tesseract", "easyocr", "hf_trocr", "paddleocr".
     ocr_backend: str = "paddleocr"
 
