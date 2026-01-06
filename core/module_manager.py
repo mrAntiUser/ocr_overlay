@@ -76,6 +76,30 @@ def build_app_controller(config: AppConfig) -> AppController:
             show_log=False,  # Не показывать логи PaddleOCR
             debug=debug,  # Режим отладки для сохранения промежуточных результатов
         )
+    elif config.ocr_backend.lower() == "doctr":
+        # docTR (детекция + распознавание, structured output)
+        try:
+            from modules.ocr.doctr_ocr import DoctrConfig, DoctrOCREngine
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(
+                "docTR выбран как ocr_backend='doctr', но пакет 'python-doctr' не установлен. "
+                "Установите: pip install \"python-doctr[torch]\""
+            ) from exc
+
+        det_arch = getattr(config, "doctr_det_arch", "db_resnet50")
+        reco_arch = getattr(config, "doctr_reco_arch", "crnn_vgg16_bn")
+        assume_straight = bool(getattr(config, "doctr_assume_straight_pages", True))
+
+        ocr = DoctrOCREngine(
+            config=DoctrConfig(
+                det_arch=det_arch,
+                reco_arch=reco_arch,
+                pretrained=True,
+                assume_straight_pages=assume_straight,
+            ),
+            use_gpu=use_gpu_ocr,
+            debug=debug,
+        )
     else:
         # Tesseract OCR (классический вариант, требует установки Tesseract)
         # Tesseract не поддерживает GPU напрямую через этот интерфейс

@@ -19,7 +19,7 @@
 
 ## ✨ Возможности
 
-- 🔍 **Множественные движки OCR**: PaddleOCR, Tesseract, EasyOCR, HuggingFace TrOCR
+- 🔍 **Множественные движки OCR**: PaddleOCR, Tesseract, EasyOCR, HuggingFace TrOCR, docTR
 - 🌐 **Перевод текста**: Argos Translate (офлайн) и HuggingFace Transformers
 - 📸 **Два режима захвата**: захват окна целиком или интерактивный выбор области
 - 🎯 **Умная группировка текста**: автоматическое объединение слов в строки и абзацы
@@ -147,7 +147,7 @@ window_title_hint: str | None = None  # например, "GitHub"
 ### OCR (распознавание текста)
 
 ```python
-# Движок OCR: "paddleocr", "tesseract", "easyocr", "hf_trocr"
+# Движок OCR: "paddleocr", "tesseract", "easyocr", "hf_trocr", "doctr"
 ocr_backend: str = "paddleocr"
 
 # Язык для PaddleOCR: "en", "ru", "en,ru" (несколько языков)
@@ -155,16 +155,21 @@ paddleocr_lang: str = "ru"
 
 # Модель HuggingFace TrOCR (если ocr_backend="hf_trocr")
 hf_ocr_model: str = "microsoft/trocr-base-printed"
+
+# Параметры docTR (если ocr_backend="doctr")
+doctr_det_arch: str = "db_resnet50"  # Архитектура детектора
+doctr_reco_arch: str = "crnn_vgg16_bn"  # Архитектура распознавателя
+doctr_assume_straight_pages: bool = True  # Прямые страницы (быстрее)
 ```
 
 ### Перевод
 
 ```python
-# Движок перевода: "argos" (офлайн) или "hf" (HuggingFace)
-translation_backend: str = "argos"
+# Движок перевода: "argos" (офлайн), "hf" (HuggingFace) или "googletrans" (онлайн)
+translation_backend: str = "googletrans"
 
 # Языки перевода
-source_lang: str | None = "en"  # None = автоопределение
+source_lang: str | None = "en"  # None = автоопределение (для googletrans использует "auto")
 target_lang: str = "ru"
 
 # Модель HuggingFace (если translation_backend="hf")
@@ -172,6 +177,9 @@ hf_translation_model: str = "facebook/m2m100_1.2B"
 
 # Путь к локальной модели Argos (опционально, для офлайн-работы)
 argos_model_path: str | None = "./.argos/translate-en_ru-1_9.argosmodel"
+
+# URL домены Google Translate (если translation_backend="googletrans")
+googletrans_service_urls: list[str] = ["translate.googleapis.com"]
 ```
 
 ### Группировка текста
@@ -221,66 +229,13 @@ log_level: str = "debug"
 
 В режиме `debug` сохраняются промежуточные результаты в папку `.tmp/`:
 - `capture_*.png` - исходные скриншоты
-- `paddleocr_*.png/json` - результаты OCR (если поддерживается)
+- `paddleocr_*.png/json` - результаты OCR PaddleOCR (если поддерживается)
+- `doctr_input_*.png` - входные изображения для docTR
+- `doctr_export_*.json` - структурированные результаты docTR (блоки/строки/слова)
 - `translation_*.txt` - тексты до и после перевода
 - `result_*.png` - финальный результат рендеринга
 
 > **Подробное описание всех параметров** см. в комментариях к классу `AppConfig` в файле `core/config.py`.
-
-## 📁 Структура проекта
-
-```
-ocr_overlay/
-├── core/                    # Основные модули приложения
-│   ├── app_controller.py    # Контроллер, оркестрирующий все модули
-│   ├── config.py            # Конфигурация приложения
-│   ├── hotkeys.py           # Управление горячими клавишами
-│   ├── logger.py            # Система логирования
-│   ├── module_manager.py    # Фабрика создания модулей
-│   └── window_manager.py   # Работа с окнами Windows
-│
-├── modules/                 # Модули обработки
-│   ├── ocr/                 # Движки OCR
-│   │   ├── paddleocr_ocr.py
-│   │   ├── tesseract_ocr.py
-│   │   ├── easyocr_ocr.py
-│   │   └── hf_trocr.py
-│   │
-│   ├── translation/         # Движки перевода
-│   │   ├── argos.py
-│   │   └── hf_translator.py
-│   │
-│   ├── text_grouping/       # Группировка текста
-│   │   └── spatial.py
-│   │
-│   ├── layout/              # Расчёт размещения текста
-│   │   └── dummy.py
-│   │
-│   ├── render/              # Отрисовка результата
-│   │   └── basic.py
-│   │
-│   ├── screenshot/         # Захват экрана
-│   │   ├── composite.py
-│   │   └── region_selector.py
-│   │
-│   └── output/             # Вывод результата
-│       ├── overlay_window.py
-│       └── file_output.py
-│
-├── common/                  # Общие интерфейсы и модели
-│   ├── interfaces.py       # Абстрактные интерфейсы модулей
-│   └── models.py           # Модели данных
-│
-├── outputs/                 # Сохранённые результаты (если output_backend="file")
-├── .tmp/                    # Отладочные файлы (если log_level="debug")
-│
-├── main.py                  # Точка входа приложения
-├── requirements.txt         # Зависимости Python
-├── run.bat                  # Скрипт запуска (Windows)
-├── create_venv.bat          # Создание виртуального окружения
-├── install_venv.bat         # Установка зависимостей
-└── README.md                # Этот файл
-```
 
 ## ❓ FAQ
 
@@ -293,9 +248,11 @@ hotkey: str = "ctrl+alt+shift+F8"  # Ваша комбинация
 
 ### Почему перевод не работает?
 
-1. **Argos Translate**: требует Python ≤3.11. Если используете Python 3.12+, переключитесь на `translation_backend="hf"`.
+1. **Argos Translate**: требует Python ≤3.11. Если используете Python 3.12+, переключитесь на `translation_backend="hf"` или `"googletrans"`.
 2. **Модели не загружены**: при первом запуске модели загружаются автоматически. Убедитесь, что есть интернет-соединение.
 3. **Неправильные языки**: проверьте, что `source_lang` и `target_lang` поддерживаются выбранным бэкендом.
+4. **googletrans заблокирован**: если `translation_backend="googletrans"` не работает, попробуйте изменить `googletrans_service_urls` или переключитесь на другой бэкенд.
+5. **Нет интернета**: googletrans требует интернет-соединение. Для офлайн-работы используйте `translation_backend="argos"` или `"hf"`.
 
 ### Как использовать GPU для ускорения?
 
@@ -339,7 +296,49 @@ output_backend: str = "file"
    argos_model_path: str = "./.argos/translate-en_ru-1_9.argosmodel"
    ```
 2. Скачайте модель Argos заранее и укажите путь к файлу `.argosmodel`
-3. Для OCR используйте `ocr_backend="paddleocr"` или `"tesseract"` (работают офлайн)
+3. Для OCR используйте `ocr_backend="paddleocr"`, `"tesseract"` или `"doctr"` (работают офлайн после первой загрузки моделей)
+4. **Важно**: `translation_backend="googletrans"` требует интернет-соединение и не работает офлайн
+
+### Какой бэкенд перевода выбрать?
+
+- **googletrans** (`translation_backend="googletrans"`) - рекомендуется для большинства случаев:
+  - Лёгкий, не требует установки моделей
+  - Хорошее качество перевода (Google Translate)
+  - Поддерживает множество языков
+  - Требует интернет-соединение
+  
+- **Argos Translate** (`translation_backend="argos"`) - для офлайн-работы:
+  - Работает без интернета после установки моделей
+  - Быстрый и лёгкий
+  - Требует Python ≤3.11
+  
+- **HuggingFace** (`translation_backend="hf"`) - для максимального качества:
+  - Высокое качество перевода
+  - Поддерживает GPU для ускорения
+  - Требует больше ресурсов и памяти
+
+### Какой OCR бэкенд выбрать?
+
+- **PaddleOCR** (`ocr_backend="paddleocr"`) - рекомендуется для большинства случаев:
+  - Хороший баланс точности и скорости
+  - Отличная поддержка кириллицы и латиницы
+  - Работает офлайн после установки
+  
+- **docTR** (`ocr_backend="doctr"`) - для структурированных документов:
+  - Двухэтапное распознавание (детекция + распознавание)
+  - Точные координаты для каждого элемента
+  - Хорошо работает с документами и скриншотами
+  
+- **TrOCR** (`ocr_backend="hf_trocr"`) - для простого текста:
+  - Нейросетевая модель, требует GPU для скорости
+  - Может пропускать текст на больших изображениях
+  
+- **EasyOCR** (`ocr_backend="easyocr"`) - простой в использовании:
+  - Легко настроить, но медленнее других
+  
+- **Tesseract** (`ocr_backend="tesseract"`) - классический вариант:
+  - Требует установки Tesseract отдельно
+  - Хорошо работает с печатным текстом
 
 ### Проблемы с кодировкой в консоли Windows
 
