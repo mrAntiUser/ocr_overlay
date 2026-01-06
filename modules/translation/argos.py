@@ -1,4 +1,22 @@
-"""Argos Translate based translation module."""
+"""Модуль перевода на основе Argos Translate.
+
+Argos Translate - это офлайн-переводчик, который работает без интернет-соединения
+после установки языковых моделей. Модели устанавливаются локально и используются
+для перевода на устройстве пользователя.
+
+Преимущества:
+- Работает офлайн (не требует интернет после установки моделей)
+- Быстрый и лёгкий
+- Не требует GPU
+
+Недостатки:
+- Требует Python ≤3.11 (ограничение библиотеки argostranslate)
+- Требует установки языковых моделей (один раз, может занять время)
+- Модели занимают место на диске
+
+Примечание: Установка моделей выполняется в отдельном процессе с таймаутом,
+чтобы избежать зависания основного приложения при проблемах с сетью.
+"""
 import subprocess
 import sys
 from pathlib import Path
@@ -10,14 +28,39 @@ from common.interfaces import TranslationModule
 
 
 class ArgosTranslator(TranslationModule):
+    """Реализация переводчика на основе Argos Translate.
+    
+    Использует локальные модели Argos Translate для офлайн-перевода текста.
+    Модели могут быть установлены автоматически из интернета или из локального файла.
+    
+    Особенности:
+    - Автоматическая установка моделей при первом использовании (если включено)
+    - Поддержка локальных моделей для офлайн-установки
+    - Защита от повторных попыток установки при ошибках
+    - Установка моделей в отдельном процессе с таймаутом
+    """
+    
     def __init__(
         self,
         auto_install: bool = True,
         auto_install_timeout_s: float = 180.0,
         local_model_path: str | None = None,
     ):
-        """
-        auto_install: if True, will attempt to download language pair if missing.
+        """Инициализирует переводчик Argos Translate.
+        
+        Args:
+            auto_install: Если True, автоматически загружает и устанавливает языковую пару
+                         при первом использовании, если она не установлена.
+                         Если False, вызовет ошибку при отсутствии модели.
+            auto_install_timeout_s: Таймаут установки модели в секундах (по умолчанию 180.0).
+                                   Используется для предотвращения зависания при проблемах с сетью.
+            local_model_path: Путь к локальному файлу модели .argosmodel для офлайн-установки.
+                            Если указан, модель будет установлена из этого файла вместо загрузки
+                            из интернета. Полезно для офлайн-работы.
+        
+        Примечание:
+            Установка моделей выполняется в отдельном процессе, чтобы не блокировать
+            основное приложение при проблемах с сетью или долгой установке.
         """
         self.auto_install = auto_install
         self.auto_install_timeout_s = auto_install_timeout_s
@@ -25,8 +68,19 @@ class ArgosTranslator(TranslationModule):
         self._install_failed_pairs: set[tuple[str, str]] = set()
 
     def _install_local_model_via_subprocess(self, model_path: str) -> None:
-        """
-        Install argos model from a local .argosmodel file in a separate Python process with a timeout.
+        """Устанавливает модель Argos из локального файла .argosmodel в отдельном процессе.
+        
+        Выполняет установку модели в отдельном Python процессе с таймаутом,
+        чтобы избежать зависания основного приложения при проблемах с установкой.
+        
+        Args:
+            model_path: Путь к файлу модели .argosmodel
+        
+        Raises:
+            RuntimeError: При таймауте установки или ошибке установки модели
+        
+        Примечание:
+            Метод используется для офлайн-установки предварительно скачанных моделей.
         """
         code = (
             "import argostranslate.package as package\n"
@@ -58,11 +112,28 @@ class ArgosTranslator(TranslationModule):
             ) from exc
 
     def _install_via_subprocess(self, source_lang: str, target_lang: str) -> None:
-        """
-        Install argos package in a separate Python process with a timeout.
-
-        Argos internal download may hang on network; running it in a subprocess lets us
-        enforce a hard timeout and keep the main app responsive.
+        """Устанавливает языковую пару Argos из интернета в отдельном процессе с таймаутом.
+        
+        Выполняет установку модели в отдельном Python процессе, чтобы избежать зависания
+        основного приложения при проблемах с сетью или долгой загрузке.
+        
+        Процесс установки:
+        1. Обновляет индекс доступных пакетов
+        2. Находит пакет для указанной языковой пары
+        3. Скачивает пакет
+        4. Устанавливает пакет
+        
+        Args:
+            source_lang: Исходный язык (код ISO 639-1, например "en")
+            target_lang: Целевой язык (код ISO 639-1, например "ru")
+        
+        Raises:
+            RuntimeError: При таймауте установки или ошибке установки модели
+        
+        Примечание:
+            Внутренняя загрузка Argos может зависнуть при проблемах с сетью.
+            Выполнение в отдельном процессе позволяет принудительно прервать процесс
+            по таймауту и сохранить отзывчивость основного приложения.
         """
         code = (
             "import argostranslate.package as package\n"
@@ -100,7 +171,27 @@ class ArgosTranslator(TranslationModule):
             ) from exc
 
     def _ensure_package(self, source_lang: str, target_lang: str):
-        """Ensure translation package for the pair is installed."""
+        """Проверяет и при необходимости устанавливает языковую пару для перевода.
+        
+        Проверяет, установлена ли модель для указанной языковой пары. Если нет:
+        - Если указан local_model_path, устанавливает из локального файла
+        - Иначе, если auto_install=True, загружает и устанавливает из интернета
+        - Иначе выбрасывает ошибку
+        
+        Защищает от повторных попыток установки при ошибках: если установка уже
+        не удалась для этой пары языков, выбрасывает ошибку сразу.
+        
+        Args:
+            source_lang: Исходный язык (код ISO 639-1)
+            target_lang: Целевой язык (код ISO 639-1)
+        
+        Returns:
+            Объект установленного пакета Argos
+        
+        Raises:
+            RuntimeError: Если модель не установлена и не может быть установлена
+                        (auto_install=False, файл не найден, ошибка установки)
+        """
         for pkg in package.get_installed_packages():
             if pkg.from_code == source_lang and pkg.to_code == target_lang:
                 return pkg
@@ -153,18 +244,42 @@ class ArgosTranslator(TranslationModule):
         )
 
     def translate_batch(self, texts, source_lang, target_lang):
+        """Переводит список текстов пакетно с помощью Argos Translate.
+        
+        Переводит каждый текст отдельно, используя локальную модель Argos.
+        При ошибке перевода возвращает оригинальный текст, чтобы не прерывать процесс.
+        
+        Args:
+            texts: Список текстов для перевода. Пустой список возвращает пустой список.
+            source_lang: Исходный язык (None = используется "en" по умолчанию)
+            target_lang: Целевой язык (обязательный параметр)
+        
+        Returns:
+            Список переведённых текстов в том же порядке, что и входные.
+            При ошибке перевода для конкретного текста возвращается оригинальный текст.
+        
+        Примечание:
+            - Перед переводом проверяется и при необходимости устанавливается языковая пара
+            - Каждый текст переводится отдельно (Argos не поддерживает пакетный перевод)
+            - При ошибке перевода оригинальный текст сохраняется, чтобы не прерывать процесс
+        """
         if not texts:
             return []
 
+        # Используем "en" по умолчанию, если исходный язык не указан
         src = source_lang or "en"
         tgt = target_lang
 
+        # Убеждаемся, что языковая пара установлена
         self._ensure_package(src, tgt)
+        
+        # Переводим каждый текст отдельно
         translated = []
         for text in texts:
             try:
                 translated.append(translate.translate(text, src, tgt))
             except Exception:  # noqa: BLE001
+                # При ошибке перевода сохраняем оригинальный текст
                 translated.append(text)
         return translated
 

@@ -19,4 +19,5 @@ sacremoses
 dxcam
 googletrans==4.0.0-rc1
 python-doctr[torch]
+requests
 

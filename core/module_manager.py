@@ -155,6 +155,29 @@ def build_app_controller(config: AppConfig) -> AppController:
             ) from exc
         service_urls = getattr(config, "googletrans_service_urls", ["translate.googleapis.com"])
         translator = GoogleTransTranslator(service_urls=service_urls)
+    elif config.translation_backend.lower() == "yandex":
+        # Yandex Cloud Translate API (онлайн)
+        try:
+            from modules.translation.yandex_translate import YandexTranslator, YandexTranslateConfig
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(
+                "Yandex translation selected, но пакет 'requests' или модуль yandex_translate не найден. "
+                "Установите зависимости из requirements.txt."
+            ) from exc
+
+        translator = YandexTranslator(
+            config=YandexTranslateConfig(
+                endpoint=getattr(
+                    config,
+                    "yandex_translate_endpoint",
+                    "https://translate.api.cloud.yandex.net/translate/v2/translate",
+                ),
+                api_key=getattr(config, "yandex_translate_api_key", None),
+                iam_token=getattr(config, "yandex_translate_iam_token", None),
+                folder_id=getattr(config, "yandex_translate_folder_id", None),
+                timeout_s=float(getattr(config, "yandex_translate_timeout_s", 20.0)),
+            )
+        )
     else:
         # Заглушка - возвращает оригинальный текст без перевода
         translator = DummyTranslator()

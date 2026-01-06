@@ -1,4 +1,19 @@
-"""HuggingFace transformers-based translator."""
+"""Модуль перевода на основе HuggingFace Transformers.
+
+Этот модуль использует нейросетевые модели перевода из HuggingFace Hub
+для перевода текста. Поддерживает множество моделей и языковых пар.
+
+Преимущества:
+- Высокое качество перевода (нейросетевые модели)
+- Поддерживает GPU для ускорения
+- Множество доступных моделей в HuggingFace Hub
+- Может работать офлайн после загрузки моделей
+
+Недостатки:
+- Требует больше ресурсов (память, время загрузки)
+- Модели занимают много места на диске
+- Первая загрузка модели может занять время
+"""
 from typing import List
 
 import torch
@@ -8,9 +23,15 @@ from common.interfaces import TranslationModule
 
 
 class HFTranslator(TranslationModule):
-    """
-    Translation via HF Seq2Seq models (e.g., Marian).
-    Tries to force fast tokenizer to avoid python sentencepiece dependency.
+    """Реализация переводчика на основе HuggingFace Transformers.
+    
+    Использует модели Seq2Seq (sequence-to-sequence) из HuggingFace Hub для перевода.
+    Попытка использовать быстрый токенайзер для избежания зависимости от sentencepiece.
+    
+    Особенности:
+    - Поддержка GPU для ускорения перевода
+    - Сохранение переносов строк для многострочного текста
+    - Пакетный перевод всех текстов за один вызов модели
     """
 
     def __init__(
@@ -54,8 +75,25 @@ class HFTranslator(TranslationModule):
 
     @staticmethod
     def _load_tokenizer(model_id: str):
-        """
-        Try fast tokenizer first; fall back to slow with clearer errors about missing deps.
+        """Загружает токенайзер для модели HuggingFace.
+        
+        Пытается загрузить быстрый токенайзер (use_fast=True), который работает быстрее
+        и не требует дополнительных зависимостей. Если это не удаётся, пробует медленный
+        токенайзер (use_fast=False), который может требовать sentencepiece или sacremoses.
+        
+        Args:
+            model_id: Идентификатор модели из HuggingFace Hub
+        
+        Returns:
+            Загруженный токенайзер для указанной модели
+        
+        Raises:
+            RuntimeError: Если токенайзер не может быть загружен (отсутствуют зависимости
+                        или другая ошибка)
+        
+        Примечание:
+            Быстрый токенайзер предпочтителен, так как он быстрее и не требует
+            дополнительных зависимостей (sentencepiece, sacremoses).
         """
         try:
             return AutoTokenizer.from_pretrained(model_id, use_fast=True)
@@ -82,20 +120,40 @@ class HFTranslator(TranslationModule):
         source_lang: str | None,
         target_lang: str
     ) -> List[str]:
+        """Переводит список текстов пакетно с помощью HuggingFace Transformers.
+        
+        Использует pipeline для перевода всех текстов за один вызов модели.
+        Поддерживает сохранение переносов строк для многострочного текста.
+        
+        Args:
+            texts: Список текстов для перевода. Пустой список возвращает пустой список.
+            source_lang: Исходный язык (None = используется self.source_lang или автоопределение)
+            target_lang: Целевой язык (используется self.target_lang, если не указан)
+        
+        Returns:
+            Список переведённых текстов в том же порядке, что и входные
+        
+        Примечание:
+            Если preserve_linebreaks=True, текст разбивается на строки и переводится построчно,
+            чтобы сохранить переносы строк (tokenizers могут удалять '\n'). Это немного снижает
+            контекст между строками, но сохраняет форматирование для корректного размещения в оверлее.
+        """
         if not texts:
             return []
 
+        # Используем языки из конфигурации, если не указаны явно
         src = source_lang or self.source_lang
         tgt = target_lang or self.target_lang
 
+        # Если не нужно сохранять переносы строк, переводим все тексты сразу
         if not self.preserve_linebreaks:
             outputs = self._pipe(texts, src_lang=src, tgt_lang=tgt)
             return [item["translation_text"] for item in outputs]
 
-        # NOTE: HF translation pipeline/tokenizers often normalize whitespace and may collapse '\n'
-        # into spaces. To preserve original line breaks for overlay layout, translate line-by-line
-        # and then re-join with '\n'.
-        # This keeps formatting stable at the cost of slightly less context across lines.
+        # Примечание: HuggingFace translation pipeline/tokenizers часто нормализуют пробелы
+        # и могут преобразовывать '\n' в пробелы. Чтобы сохранить оригинальные переносы строк
+        # для корректного размещения в оверлее, переводим построчно и затем объединяем с '\n'.
+        # Это сохраняет форматирование стабильным ценой немного меньшего контекста между строками.
         flattened: List[str] = []
         mapping: List[List[int]] = []  # per input text -> indices in flattened
 

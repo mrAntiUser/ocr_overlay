@@ -20,7 +20,7 @@
 ## ✨ Возможности
 
 - 🔍 **Множественные движки OCR**: PaddleOCR, Tesseract, EasyOCR, HuggingFace TrOCR, docTR
-- 🌐 **Перевод текста**: Argos Translate (офлайн) и HuggingFace Transformers
+- 🌐 **Перевод текста**: Argos Translate (офлайн), HuggingFace Transformers, Google Translate, Yandex Cloud Translate
 - 📸 **Два режима захвата**: захват окна целиком или интерактивный выбор области
 - 🎯 **Умная группировка текста**: автоматическое объединение слов в строки и абзацы
 - 🎨 **Наложение перевода**: прозрачный оверлей поверх исходного окна
@@ -165,7 +165,7 @@ doctr_assume_straight_pages: bool = True  # Прямые страницы (бы�
 ### Перевод
 
 ```python
-# Движок перевода: "argos" (офлайн), "hf" (HuggingFace) или "googletrans" (онлайн)
+# Движок перевода: "argos" (офлайн), "hf" (HuggingFace), "googletrans" (онлайн) или "yandex" (онлайн)
 translation_backend: str = "googletrans"
 
 # Языки перевода
@@ -180,6 +180,13 @@ argos_model_path: str | None = "./.argos/translate-en_ru-1_9.argosmodel"
 
 # URL домены Google Translate (если translation_backend="googletrans")
 googletrans_service_urls: list[str] = ["translate.googleapis.com"]
+
+# Параметры Yandex Cloud Translate (если translation_backend="yandex")
+yandex_translate_folder_id: str | None = None  # ID каталога Yandex Cloud (обязательно)
+yandex_translate_api_key: str | None = None  # API ключ (либо api_key, либо iam_token)
+yandex_translate_iam_token: str | None = None  # IAM токен (либо api_key, либо iam_token)
+yandex_translate_endpoint: str = "https://translate.api.cloud.yandex.net/translate/v2/translate"
+yandex_translate_timeout_s: float = 20.0  # Таймаут запроса в секундах
 ```
 
 ### Группировка текста
@@ -248,11 +255,12 @@ hotkey: str = "ctrl+alt+shift+F8"  # Ваша комбинация
 
 ### Почему перевод не работает?
 
-1. **Argos Translate**: требует Python ≤3.11. Если используете Python 3.12+, переключитесь на `translation_backend="hf"` или `"googletrans"`.
+1. **Argos Translate**: требует Python ≤3.11. Если используете Python 3.12+, переключитесь на `translation_backend="hf"`, `"googletrans"` или `"yandex"`.
 2. **Модели не загружены**: при первом запуске модели загружаются автоматически. Убедитесь, что есть интернет-соединение.
 3. **Неправильные языки**: проверьте, что `source_lang` и `target_lang` поддерживаются выбранным бэкендом.
-4. **googletrans заблокирован**: если `translation_backend="googletrans"` не работает, попробуйте изменить `googletrans_service_urls` или переключитесь на другой бэкенд.
-5. **Нет интернета**: googletrans требует интернет-соединение. Для офлайн-работы используйте `translation_backend="argos"` или `"hf"`.
+4. **googletrans заблокирован**: если `translation_backend="googletrans"` не работает, попробуйте изменить `googletrans_service_urls` или переключитесь на другой бэкенд (например, `"yandex"`).
+5. **Нет интернета**: googletrans и yandex требуют интернет-соединение. Для офлайн-работы используйте `translation_backend="argos"` или `"hf"`.
+6. **Yandex Translate**: убедитесь, что указаны `yandex_translate_folder_id` и один из способов аутентификации (`yandex_translate_api_key` или `yandex_translate_iam_token`). См. раздел "Как настроить Yandex Cloud Translate?" ниже.
 
 ### Как использовать GPU для ускорения?
 
@@ -297,7 +305,45 @@ output_backend: str = "file"
    ```
 2. Скачайте модель Argos заранее и укажите путь к файлу `.argosmodel`
 3. Для OCR используйте `ocr_backend="paddleocr"`, `"tesseract"` или `"doctr"` (работают офлайн после первой загрузки моделей)
-4. **Важно**: `translation_backend="googletrans"` требует интернет-соединение и не работает офлайн
+4. **Важно**: `translation_backend="googletrans"` и `"yandex"` требуют интернет-соединение и не работают офлайн
+
+### Как настроить Yandex Cloud Translate?
+
+1. **Зарегистрируйтесь в Yandex Cloud**:
+   - Перейдите на https://cloud.yandex.ru/
+   - Создайте аккаунт или войдите в существующий
+
+2. **Создайте каталог**:
+   - В консоли Yandex Cloud создайте новый каталог (folder)
+   - Скопируйте ID каталога (обычно начинается с "b1g")
+
+3. **Получите API ключ или IAM токен**:
+   
+   **Вариант A: API ключ (рекомендуется для долгосрочного использования)**
+   - В консоли перейдите в раздел "Сервисные аккаунты"
+   - Создайте сервисный аккаунт или выберите существующий
+   - Создайте API ключ для сервисного аккаунта
+   - Скопируйте ключ (показывается только один раз!)
+   
+   **Вариант B: IAM токен (временный, срок действия ~12 часов)**
+   - Установите Yandex CLI: https://cloud.yandex.ru/docs/cli/quickstart
+   - Выполните: `yc iam create-token`
+   - Скопируйте токен из вывода
+
+4. **Настройте в config.py**:
+   ```python
+   translation_backend: str = "yandex"
+   yandex_translate_folder_id: str = "b1g1234567890abcdef"  # ID вашего каталога
+   yandex_translate_api_key: str = "AQVN1234567890abcdef..."  # Ваш API ключ
+   # ИЛИ
+   yandex_translate_iam_token: str = "t1.1234567890abcdef..."  # Ваш IAM токен
+   ```
+
+5. **Проверьте работу**:
+   - Запустите приложение и попробуйте перевести текст
+   - При ошибках проверьте логи приложения
+
+**Примечание**: Yandex Cloud Translate может иметь лимиты по количеству запросов в зависимости от тарифа. Проверьте лимиты в консоли Yandex Cloud.
 
 ### Какой бэкенд перевода выбрать?
 
@@ -305,6 +351,14 @@ output_backend: str = "file"
   - Лёгкий, не требует установки моделей
   - Хорошее качество перевода (Google Translate)
   - Поддерживает множество языков
+  - Требует интернет-соединение
+  - Использует неофициальный API (может быть нестабильным)
+  
+- **yandex** (`translation_backend="yandex"`) - для стабильной работы:
+  - Официальный API Yandex Cloud (стабильный, надёжный)
+  - Хорошее качество перевода (Yandex Translate)
+  - Пакетный перевод в одном запросе (эффективно)
+  - Требует настройки Yandex Cloud (создание каталога, получение ключей)
   - Требует интернет-соединение
   
 - **Argos Translate** (`translation_backend="argos"`) - для офлайн-работы:
