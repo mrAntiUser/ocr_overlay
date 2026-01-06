@@ -20,7 +20,7 @@
 ## ✨ Возможности
 
 - 🔍 **Множественные движки OCR**: PaddleOCR, Tesseract, EasyOCR, HuggingFace TrOCR, docTR
-- 🌐 **Перевод текста**: Argos Translate (офлайн), HuggingFace Transformers, Google Translate, Yandex Cloud Translate
+- 🌐 **Перевод текста**: Argos Translate (офлайн), HuggingFace Transformers, Google Translate, Yandex Cloud Translate, Ollama (LLM)
 - 📸 **Два режима захвата**: захват окна целиком или интерактивный выбор области
 - 🎯 **Умная группировка текста**: автоматическое объединение слов в строки и абзацы
 - 🎨 **Наложение перевода**: прозрачный оверлей поверх исходного окна
@@ -165,7 +165,7 @@ doctr_assume_straight_pages: bool = True  # Прямые страницы (бы�
 ### Перевод
 
 ```python
-# Движок перевода: "argos" (офлайн), "hf" (HuggingFace), "googletrans" (онлайн) или "yandex" (онлайн)
+# Движок перевода: "argos" (офлайн), "hf" (HuggingFace), "googletrans" (онлайн), "yandex" (онлайн) или "ollama" (LLM через Ollama server)
 translation_backend: str = "googletrans"
 
 # Языки перевода
@@ -187,6 +187,11 @@ yandex_translate_api_key: str | None = None  # API ключ (либо api_key, �
 yandex_translate_iam_token: str | None = None  # IAM токен (либо api_key, либо iam_token)
 yandex_translate_endpoint: str = "https://translate.api.cloud.yandex.net/translate/v2/translate"
 yandex_translate_timeout_s: float = 20.0  # Таймаут запроса в секундах
+
+# Параметры Ollama (если translation_backend="ollama")
+ollama_url: str = "localhost:11434"
+ollama_model: str = "huihui_ai/hunyuan-mt-abliterated:latest"
+ollama_prompt: str = "Ты профессиональный переводчик. Переведи с английского на русский. Верни только перевод"
 ```
 
 ### Группировка текста
@@ -259,8 +264,9 @@ hotkey: str = "ctrl+alt+shift+F8"  # Ваша комбинация
 2. **Модели не загружены**: при первом запуске модели загружаются автоматически. Убедитесь, что есть интернет-соединение.
 3. **Неправильные языки**: проверьте, что `source_lang` и `target_lang` поддерживаются выбранным бэкендом.
 4. **googletrans заблокирован**: если `translation_backend="googletrans"` не работает, попробуйте изменить `googletrans_service_urls` или переключитесь на другой бэкенд (например, `"yandex"`).
-5. **Нет интернета**: googletrans и yandex требуют интернет-соединение. Для офлайн-работы используйте `translation_backend="argos"` или `"hf"`.
+5. **Нет интернета**: googletrans и yandex требуют интернет-соединение. Для офлайн-работы используйте `translation_backend="argos"`, `"hf"` или `"ollama"` (если Ollama сервер запущен локально).
 6. **Yandex Translate**: убедитесь, что указаны `yandex_translate_folder_id` и один из способов аутентификации (`yandex_translate_api_key` или `yandex_translate_iam_token`). См. раздел "Как настроить Yandex Cloud Translate?" ниже.
+7. **Ollama**: убедитесь, что Ollama сервер запущен и доступен по адресу `ollama_url`, а модель `ollama_model` установлена. См. раздел "Как настроить Ollama?" ниже.
 
 ### Как использовать GPU для ускорения?
 
@@ -305,7 +311,9 @@ output_backend: str = "file"
    ```
 2. Скачайте модель Argos заранее и укажите путь к файлу `.argosmodel`
 3. Для OCR используйте `ocr_backend="paddleocr"`, `"tesseract"` или `"doctr"` (работают офлайн после первой загрузки моделей)
-4. **Важно**: `translation_backend="googletrans"` и `"yandex"` требуют интернет-соединение и не работают офлайн
+4. **Важно**: 
+   - `translation_backend="googletrans"` и `"yandex"` требуют интернет-соединение и не работают офлайн
+   - `translation_backend="ollama"` может работать офлайн, если Ollama сервер запущен локально и модель установлена
 
 ### Как настроить Yandex Cloud Translate?
 
@@ -345,6 +353,66 @@ output_backend: str = "file"
 
 **Примечание**: Yandex Cloud Translate может иметь лимиты по количеству запросов в зависимости от тарифа. Проверьте лимиты в консоли Yandex Cloud.
 
+### Как настроить Ollama?
+
+1. **Установите Ollama**:
+   - Скачайте и установите Ollama с официального сайта: https://ollama.ai/
+   - Для Windows: скачайте установщик и запустите его
+   - Для Linux/Mac: следуйте инструкциям на сайте
+
+2. **Запустите Ollama сервер**:
+   - После установки Ollama сервер обычно запускается автоматически
+   - Проверьте, что сервер работает: откройте http://127.0.0.1:11434 в браузере
+   - Или выполните: `curl http://127.0.0.1:11434/api/tags` (должен вернуть список моделей)
+
+3. **Установите модель для перевода**:
+   
+   **Вариант A: Специализированная модель перевода (рекомендуется)**
+   ```bash
+   ollama pull huihui_ai/hunyuan-mt-abliterated:latest
+   ```
+   
+   **Вариант B: Универсальная LLM модель**
+   ```bash
+   ollama pull llama3:latest
+   # или
+   ollama pull mistral:latest
+   # или
+   ollama pull qwen2.5:latest
+   ```
+   
+   Проверьте установленные модели: `ollama list`
+
+4. **Настройте в config.py**:
+   ```python
+   translation_backend: str = "ollama"
+   ollama_url: str = "127.0.0.1:11434"  # Локальный сервер
+   # или для удалённого сервера:
+   # ollama_url: str = "http://192.168.1.10:11434"
+   
+   ollama_model: str = "huihui_ai/hunyuan-mt-abliterated:latest"  # Ваша модель
+   
+   ollama_prompt: str = (
+       "Ты профессиональный переводчик. "
+       "Переведи текст с английского на русский. "
+       "Верни только перевод без пояснений."
+   )
+   
+   ollama_timeout_s: float = 60.0  # Таймаут для LLM (может генерировать долго)
+   ```
+
+5. **Проверьте работу**:
+   - Запустите приложение и попробуйте перевести текст
+   - При ошибках проверьте логи приложения
+   - Убедитесь, что Ollama сервер запущен и модель установлена
+
+**Примечания**:
+- Для локального использования рекомендуется специализированная модель перевода
+- Универсальные LLM модели (llama3, mistral) требуют хороший промпт для качественного перевода
+- Скорость перевода зависит от модели и железа (CPU/GPU)
+- Для удалённого сервера убедитесь, что порт 11434 доступен в сети
+- LLM модели могут генерировать ответ долго, особенно для больших текстов - увеличьте `ollama_timeout_s` при необходимости
+
 ### Какой бэкенд перевода выбрать?
 
 - **googletrans** (`translation_backend="googletrans"`) - рекомендуется для большинства случаев:
@@ -360,6 +428,14 @@ output_backend: str = "file"
   - Пакетный перевод в одном запросе (эффективно)
   - Требует настройки Yandex Cloud (создание каталога, получение ключей)
   - Требует интернет-соединение
+  
+- **ollama** (`translation_backend="ollama"`) - для использования LLM моделей:
+  - Использование локальных или удалённых LLM моделей через Ollama
+  - Гибкость в выборе модели (специализированные модели перевода или универсальные LLM)
+  - Работа с локальным сервером (приватность данных)
+  - Поддержка кастомных промптов для настройки качества перевода
+  - Требует запущенный Ollama сервер и установленную модель
+  - Может быть медленнее специализированных API перевода
   
 - **Argos Translate** (`translation_backend="argos"`) - для офлайн-работы:
   - Работает без интернета после установки моделей

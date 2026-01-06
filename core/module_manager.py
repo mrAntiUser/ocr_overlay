@@ -178,6 +178,24 @@ def build_app_controller(config: AppConfig) -> AppController:
                 timeout_s=float(getattr(config, "yandex_translate_timeout_s", 20.0)),
             )
         )
+    elif config.translation_backend.lower() == "ollama":
+        # Ollama (локальный/удалённый LLM сервер)
+        try:
+            from modules.translation.ollama_translate import OllamaTranslator, OllamaTranslateConfig
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(
+                "Ollama translation selected, но пакет 'requests' или модуль ollama_translate не найден. "
+                "Установите зависимости из requirements.txt."
+            ) from exc
+
+        translator = OllamaTranslator(
+            config=OllamaTranslateConfig(
+                url=getattr(config, "ollama_url", "127.0.0.1:11434"),
+                model=getattr(config, "ollama_model", ""),
+                prompt=getattr(config, "ollama_prompt", ""),
+                timeout_s=float(getattr(config, "ollama_timeout_s", 60.0)),
+            )
+        )
     else:
         # Заглушка - возвращает оригинальный текст без перевода
         translator = DummyTranslator()
