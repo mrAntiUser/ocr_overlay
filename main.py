@@ -43,6 +43,7 @@ def main():
     config = AppConfig()
     set_level(getattr(config, "log_level", "info"))
     log = get_logger()
+    log.debug("main", f"Log level set to: {log.level}")
     controller = build_app_controller(config)
     region_selector = RegionSelector()
     hotkeys = HotkeyManager()

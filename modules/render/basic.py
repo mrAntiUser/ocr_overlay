@@ -21,7 +21,7 @@ class BasicRenderer(RenderModule):
                 self.ft2 = cv2.freetype.createFreeType2()
                 self.ft2.loadFontData(fontFileName=font_path, id=0)
             except Exception as exc:  # noqa: BLE001
-                get_logger().warn("render", f"Failed to init FreeType font '{font_path}': {exc}")
+                get_logger().err("render", f"Failed to init FreeType font '{font_path}': {exc}")
                 self.ft2 = None
         elif font_path and not hasattr(cv2, "freetype"):
             # OpenCV built without freetype; we'll rely on PIL instead.
@@ -99,7 +99,7 @@ class BasicRenderer(RenderModule):
                         cy += lh + int(font_height * (layout.line_spacing - 1.0))
                     continue
                 except Exception as exc:  # noqa: BLE001
-                    get_logger().warn("render", f"FreeType draw failed, fallback to Hershey: {exc}")
+                    get_logger().err("render", f"FreeType draw failed, fallback to Hershey: {exc}")
 
             # Fallback to PIL draw to ensure Cyrillic glyphs.
             try:

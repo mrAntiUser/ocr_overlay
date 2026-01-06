@@ -285,7 +285,7 @@ class OverlayWindow(OutputModule):
             if self.hwnd:
                 win32gui.PostMessage(self.hwnd, self.WM_UPDATE, 0, 0)
         except Exception as exc:  # noqa: BLE001
-            get_logger().warn("overlay", f"show_loading failed: {exc}")
+            get_logger().err("overlay", f"show_loading failed: {exc}")
 
     def _ensure_thread(self):
         if self.hwnd and win32gui.IsWindow(self.hwnd):

@@ -12,7 +12,8 @@ import sys
 from typing import Literal
 
 # Тип для уровней логирования
-LogLevel = Literal["debug", "info", "warn", "error"]
+# "err" — специальный уровень для сообщений, которые должны выводиться всегда (без фильтрации).
+LogLevel = Literal["debug", "info", "warn", "error", "err"]
 
 # Сопоставление уровней логирования с числовыми значениями (для сравнения)
 _LEVEL_TO_NUM: dict[str, int] = {
@@ -21,6 +22,7 @@ _LEVEL_TO_NUM: dict[str, int] = {
     "warn": 30,     # Предупреждения
     "warning": 30,  # Альтернативное название для warn
     "error": 40,    # Ошибки
+    "err": 40,      # Alias для error (используется в Logger.err, но там без фильтрации)
 }
 
 
@@ -76,12 +78,13 @@ class Logger:
         if not self._enabled(level_norm):
             return
 
-        lvl_tag = level_norm.upper()
+        # Normalize tag: keep "ERR" distinct from "ERROR" in output
+        lvl_tag = "ERR" if level_norm == "err" else level_norm.upper()
         comp = component or "app"
         line = f"[{_ts()}] [{comp}] [{lvl_tag}] {message}"
 
         # Ошибки выводятся в stderr, остальное - в stdout
-        stream = sys.stderr if level_norm in ("error",) else sys.stdout
+        stream = sys.stderr if level_norm in ("error", "err") else sys.stdout
         print(line, file=stream, flush=True)
 
     def debug(self, component: str, message: str) -> None:
@@ -120,6 +123,16 @@ class Logger:
         """
         self.log(component, message, level="error")
 
+    def err(self, component: str, message: str) -> None:
+        """Выводит сообщение уровня ERR и делает это всегда (без фильтрации по log_level).
+
+        Используется для сообщений из except-секций: пайплайн не прерываем,
+        но ошибку хотим видеть всегда, даже если log_level="error".
+        """
+        comp = component or "app"
+        line = f"[{_ts()}] [{comp}] [ERR] {message}"
+        print(line, file=sys.stderr, flush=True)
+
 
 _GLOBAL_LOGGER = Logger(level="info")
 
@@ -134,6 +147,11 @@ def set_level(level: str) -> None:
 
 def log(component: str, message: str, *, level: LogLevel = "info") -> None:
     _GLOBAL_LOGGER.log(component, message, level=level)
+
+
+def err(component: str, message: str) -> None:
+    """Глобальный helper для ERR (всегда печатает)."""
+    _GLOBAL_LOGGER.err(component, message)
 
 
 

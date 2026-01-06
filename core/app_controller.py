@@ -144,7 +144,7 @@ class AppController:
                     f.write(f"[{i}] {o}\n")
                     f.write(f" -> {tr}\n\n")
         except Exception as exc:  # noqa: BLE001
-            get_logger().warn("app", f"Debug translation save failed: {exc}")
+            get_logger().err("app", f"Debug translation save failed: {exc}")
 
     def _debug_init_translation_file(
         self,
@@ -210,7 +210,7 @@ class AppController:
 
             return out_path
         except Exception as exc:  # noqa: BLE001
-            get_logger().warn("app", f"Debug translation init failed: {exc}")
+            get_logger().err("app", f"Debug translation init failed: {exc}")
             return None
 
     def _build_translation_request_dump(
@@ -295,7 +295,7 @@ class AppController:
                     f.write(f"[{i}] {o}\n")
                     f.write(f" -> {tr}\n\n")
         except Exception as exc:  # noqa: BLE001
-            get_logger().warn("app", f"Debug translation append failed: {exc}")
+            get_logger().err("app", f"Debug translation append failed: {exc}")
 
     def process(self, window_handle: int):
         """Обрабатывает окно: захватывает скриншот и запускает полный цикл обработки.
@@ -384,13 +384,13 @@ class AppController:
                     cv2.imwrite(str(out_path), screenshot.image)
             except Exception as exc:  # noqa: BLE001
                 # Отладочные артефакты никогда не должны прерывать основной процесс
-                log.warn("app", f"Debug capture save failed: {exc}")
+                log.err("app", f"Debug capture save failed: {exc}")
 
         # Показываем индикатор загрузки сразу же
         try:
             self.output.show_loading(screenshot.window_rect)
         except Exception as exc:  # noqa: BLE001
-            log.warn("app", f"Loading overlay failed: {exc}")
+            log.err("app", f"Loading overlay failed: {exc}")
 
         # Этап 1: Распознавание текста (OCR)
         log.info("app", "Running OCR ...")
@@ -443,7 +443,7 @@ class AppController:
         except Exception as exc:  # noqa: BLE001
             # При ошибке перевода используем оригинальный текст
             translation_error = str(exc)
-            log.warn("app", f"Translation failed, fallback to OCR text: {exc}")
+            log.err("app", f"Translation failed, fallback to OCR text: {exc}")
             translations = texts
         t_trans = datetime.now()
 
@@ -484,7 +484,7 @@ class AppController:
                 if img is not None:
                     cv2.imwrite(str(out_path), img)
             except Exception as exc:  # noqa: BLE001
-                log.warn("app", f"Debug result save failed: {exc}")
+                log.err("app", f"Debug result save failed: {exc}")
 
         # Этап 6: Отображение результата
         try:
@@ -494,7 +494,7 @@ class AppController:
                 log.warn("app", "Cancelled after render.")
                 return
         except Exception as exc:  # noqa: BLE001
-            log.error("app", f"Output failed: {exc}")
+            log.err("app", f"Output failed: {exc}")
         
         # Логируем время выполнения каждого этапа
         t_done = datetime.now()

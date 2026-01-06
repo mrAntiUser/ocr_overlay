@@ -36,7 +36,7 @@ class OpenCVOutput(OutputModule):
         try:
             cv2.imshow(self.window_title, image)
         except Exception as exc:  # noqa: BLE001
-            get_logger().warn("output", f"OpenCV show failed: {exc}")
+            get_logger().err("output", f"OpenCV show failed: {exc}")
 
     def close(self):
         self._running = False

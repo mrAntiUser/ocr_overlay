@@ -177,13 +177,13 @@ class GoogleTransTranslator(TranslationModule):
                     return [parts.get(i, texts[i - 1]) for i in range(1, len(texts) + 1)]
 
                 # Если маркеры не найдены, переходим на перевод по одному
-                log.warn(
+                log.err(
                     "googletrans",
                     "Combined translation response did not contain expected markers; falling back to per-item translation.",
                 )
             except Exception as exc:  # noqa: BLE001
                 # При ошибке комбинированного перевода переходим на перевод по одному
-                log.warn("googletrans", f"Combined translation failed; falling back to per-item translation: {exc}")
+                log.err("googletrans", f"Combined translation failed; falling back to per-item translation: {exc}")
 
         # Fallback: переводим по одному блоку
         # Используется если комбинированный перевод не удался или если блок только один
@@ -206,7 +206,7 @@ class GoogleTransTranslator(TranslationModule):
         # Логируем количество ошибок, если они были
         if failed:
             details = f": {first_error}" if first_error else ""
-            log.warn("googletrans", f"Translate failures: {failed}/{len(texts)}{details}")
+            log.err("googletrans", f"Translate failures: {failed}/{len(texts)}{details}")
         
         return translated
 
