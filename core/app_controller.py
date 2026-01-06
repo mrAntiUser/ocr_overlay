@@ -80,6 +80,7 @@ class AppController:
         source_lang: str | None,
         target_lang: str,
         original_texts: list[str],
+        request_dump: str,
         translated_texts: list[str],
     ) -> None:
         """Сохраняет оригинальные и переведённые тексты в отладочный файл.
@@ -124,6 +125,12 @@ class AppController:
                     f.write(f"[{i}] {t}\n")
                 f.write("\n")
 
+                f.write("=== REQUEST ===\n")
+                f.write(request_dump)
+                if not request_dump.endswith("\n"):
+                    f.write("\n")
+                f.write("\n")
+
                 f.write("=== TRANSLATED ===\n")
                 for i, t in enumerate(translated_texts, start=1):
                     f.write(f"[{i}] {t}\n")
@@ -147,6 +154,7 @@ class AppController:
         source_lang: str | None,
         target_lang: str,
         original_texts: list[str],
+        request_dump: str,
     ) -> Path | None:
         """Создаёт отладочный файл перевода и записывает секцию ORIGINAL заранее.
         
@@ -194,10 +202,52 @@ class AppController:
                     f.write(f"[{i}] {t}\n")
                 f.write("\n")
 
+                f.write("=== REQUEST ===\n")
+                f.write(request_dump)
+                if not request_dump.endswith("\n"):
+                    f.write("\n")
+                f.write("\n")
+
             return out_path
         except Exception as exc:  # noqa: BLE001
             get_logger().warn("app", f"Debug translation init failed: {exc}")
             return None
+
+    def _build_translation_request_dump(
+        self,
+        *,
+        texts: list[str],
+        source_lang: str | None,
+        target_lang: str,
+    ) -> str:
+        """
+        Build a debug dump of what is sent to the translator.
+
+        - Default: per-block list in the same order as `texts`.
+        - googletrans: if translator exposes `_join_with_markers` and there are multiple blocks,
+          dump the single combined request string with markers.
+        """
+        # googletrans combined request (single string)
+        try:
+            joiner = getattr(type(self.translator), "_join_with_markers", None)
+            if callable(joiner) and len(texts) > 1:
+                combined = joiner(texts)  # type: ignore[misc]
+                return combined
+        except Exception:  # noqa: BLE001
+            pass
+
+        # Default: list payload
+        lines: list[str] = []
+        src = source_lang or ""
+        tgt = target_lang or ""
+        lines.append(f"payload_type: list[str]")
+        lines.append(f"source_lang: {src}")
+        lines.append(f"target_lang: {tgt}")
+        lines.append("")
+        for i, t in enumerate(texts, start=1):
+            lines.append(f"[{i}] {t}")
+        lines.append("")
+        return "\n".join(lines)
 
     def _debug_append_translation_file(
         self,
@@ -368,6 +418,11 @@ class AppController:
             log.info("app", "Translating ...")
 
         t_trans_start = datetime.now()
+        request_dump = self._build_translation_request_dump(
+            texts=texts,
+            source_lang=self.source_lang,
+            target_lang=self.target_lang,
+        )
         # Создаём отладочный файл до перевода (на случай зависания)
         debug_translation_path = self._debug_init_translation_file(
             ts=ts,
@@ -375,6 +430,7 @@ class AppController:
             source_lang=self.source_lang,
             target_lang=self.target_lang,
             original_texts=texts,
+            request_dump=request_dump,
         )
         translation_error: str | None = None
         try:
@@ -407,6 +463,7 @@ class AppController:
                 source_lang=self.source_lang,
                 target_lang=self.target_lang,
                 original_texts=texts,
+                request_dump=request_dump,
                 translated_texts=translations,
             )
         

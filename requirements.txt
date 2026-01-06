@@ -17,4 +17,5 @@ torch
 Pillow
 sacremoses
 dxcam
+googletrans==4.0.0-rc1
 

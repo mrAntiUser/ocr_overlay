@@ -120,6 +120,17 @@ def build_app_controller(config: AppConfig) -> AppController:
             preserve_linebreaks=merge_lines,
             use_gpu=use_gpu_translation,  # Использовать GPU, если включено в конфигурации
         )
+    elif config.translation_backend.lower() == "googletrans":
+        # googletrans (неофициальный онлайн API Google Translate)
+        try:
+            from modules.translation.googletrans import GoogleTransTranslator
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(
+                "Googletrans translation selected, но пакет googletrans не установлен. "
+                "Установите его (pip install googletrans==4.0.0-rc1) или смените translation_backend."
+            ) from exc
+        service_urls = getattr(config, "googletrans_service_urls", ["translate.googleapis.com"])
+        translator = GoogleTransTranslator(service_urls=service_urls)
     else:
         # Заглушка - возвращает оригинальный текст без перевода
         translator = DummyTranslator()
