@@ -1,4 +1,17 @@
-"""Win32 screenshot implementation."""
+"""Модуль захвата скриншотов через Win32 API (GDI BitBlt).
+
+Этот модуль использует Win32 API для захвата клиентской области окна (без рамок).
+Использует GDI BitBlt для копирования содержимого окна в буфер.
+
+Преимущества:
+- Простой и надёжный метод для большинства окон
+- Захватывает только клиентскую область (без рамок окна)
+- Не требует дополнительных зависимостей
+
+Недостатки:
+- Может не работать с GPU-рендерингом (Electron, Chromium, Firefox)
+- Может не захватывать некоторые типы окон
+"""
 import numpy as np
 import win32con
 import win32gui
@@ -9,9 +22,28 @@ from common.models import Rect, Screenshot
 
 
 class Win32Screenshot(ScreenshotModule):
-    """Capture client area of a window via BitBlt."""
+    """Модуль захвата скриншотов через Win32 API (GDI BitBlt).
+    
+    Захватывает клиентскую область окна (без рамок) используя GDI BitBlt.
+    Клиентская область - это область окна без заголовка и рамок.
+    """
 
     def capture(self, window_handle: int) -> Screenshot:
+        """Захватывает клиентскую область указанного окна через GDI BitBlt.
+        
+        Args:
+            window_handle: Дескриптор окна (HWND) для захвата
+        
+        Returns:
+            Объект Screenshot с захваченным изображением клиентской области
+        
+        Raises:
+            RuntimeError: Если window_handle невалиден или захват не удался
+        
+        Примечание:
+            Захватывается только клиентская область окна (без рамок и заголовка).
+            Координаты возвращаются в абсолютных координатах экрана.
+        """
         if not win32gui.IsWindow(window_handle):
             raise RuntimeError(f"Invalid window handle: {window_handle}")
 

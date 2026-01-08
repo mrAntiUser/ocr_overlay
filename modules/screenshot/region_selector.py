@@ -1,10 +1,22 @@
-"""Interactive region selector (fullscreen overlay) for capture_mode='region'.
+"""Интерактивный селектор области экрана для capture_mode='region'.
 
-Implementation notes:
-- Uses tkinter (stdlib) for a fullscreen topmost window.
-- Shows a darkened screenshot of the entire virtual screen.
-- While dragging with LMB, reveals the original (non-darkened) pixels inside the rectangle.
-- On mouse release returns (Rect, cropped_image_bgr).
+Этот модуль предоставляет полноэкранный интерфейс для выбора прямоугольной области
+на экране. Показывает затемнённый скриншот всего виртуального экрана (поддерживает
+несколько мониторов), и при перетаскивании мышью показывает оригинальные пиксели
+внутри выбранного прямоугольника.
+
+Особенности:
+- Поддержка нескольких мониторов (виртуальный экран)
+- Затемнение фона для лучшей видимости выбранной области
+- Зелёный перекрестие (crosshair) для точного позиционирования
+- Подсказка на каждом мониторе
+- Закрытие по ESC для отмены
+
+Примечания по реализации:
+- Использует tkinter (stdlib) для полноэкранного окна поверх всех окон
+- Показывает затемнённый скриншот всего виртуального экрана
+- При перетаскивании ЛКМ показывает оригинальные (не затемнённые) пиксели внутри прямоугольника
+- При отпускании мыши возвращает (Rect, cropped_image_bgr)
 """
 
 from __future__ import annotations
@@ -19,8 +31,14 @@ from common.models import Rect
 
 
 def _get_virtual_screen_bounds() -> tuple[int, int, int, int]:
-    """
-    Return virtual screen bounds (x, y, width, height) supporting multi-monitor.
+    """Возвращает границы виртуального экрана (x, y, width, height) с поддержкой нескольких мониторов.
+    
+    Виртуальный экран - это объединение всех мониторов в одну координатную систему.
+    Используется для корректной работы с несколькими мониторами.
+    
+    Returns:
+        Кортеж (x, y, width, height) границ виртуального экрана в пикселях.
+        При ошибке возвращает границы основного монитора.
     """
     try:
         import win32api  # type: ignore
@@ -44,9 +62,11 @@ def _get_virtual_screen_bounds() -> tuple[int, int, int, int]:
 
 
 def _get_monitor_rects() -> list[tuple[int, int, int, int]]:
-    """
-    Return list of monitor rects in *virtual screen coordinates*:
-    [(left, top, right, bottom), ...]
+    """Возвращает список прямоугольников мониторов в координатах виртуального экрана.
+    
+    Returns:
+        Список кортежей [(left, top, right, bottom), ...] для каждого монитора.
+        При ошибке возвращает список с одним элементом - границами виртуального экрана.
     """
     try:
         import win32api  # type: ignore
@@ -68,9 +88,17 @@ def _get_monitor_rects() -> list[tuple[int, int, int, int]]:
 
 
 def _grab_screen_bgr() -> tuple[np.ndarray, Rect]:
-    """
-    Capture the entire virtual screen as BGR numpy array.
-    Returns (image_bgr, Rect(x,y,w,h)) where Rect is in screen coordinates.
+    """Захватывает весь виртуальный экран как BGR numpy array.
+    
+    Пытается использовать dxcam для надёжного захвата GPU-поверхностей,
+    при неудаче использует Pillow ImageGrab.
+    
+    Returns:
+        Кортеж (image_bgr, Rect(x,y,w,h)), где Rect в координатах экрана.
+        image_bgr - изображение в формате BGR (numpy array)
+    
+    Raises:
+        RuntimeError: Если захват экрана не удался всеми методами
     """
     x, y, w, h = _get_virtual_screen_bounds()
 
@@ -121,18 +149,51 @@ def _grab_screen_bgr() -> tuple[np.ndarray, Rect]:
 
 @dataclass
 class RegionSelectionResult:
+    """Результат выбора области на экране.
+    
+    Attributes:
+        rect: Прямоугольник выбранной области в абсолютных координатах экрана
+        image_bgr: Обрезанное изображение выбранной области в формате BGR
+    """
     rect: Rect
     image_bgr: np.ndarray
 
 
 class RegionSelector:
+    """Интерактивный селектор области на экране.
+    
+    Показывает полноэкранный интерфейс для выбора прямоугольной области.
+    Пользователь может перетащить мышью область, которую нужно захватить.
+    """
+    
     def __init__(self, dim_factor: float = 0.55):
-        # 0..1: lower is darker background
+        """Инициализирует селектор области.
+        
+        Args:
+            dim_factor: Коэффициент затемнения фона (0.0-1.0).
+                       Меньшие значения = более тёмный фон (по умолчанию 0.55).
+                       0.0 = полностью чёрный, 1.0 = без затемнения
+        """
+        # 0..1: меньшее значение = более тёмный фон
         self.dim_factor = float(dim_factor)
 
     def select(self) -> Optional[RegionSelectionResult]:
-        """
-        Show interactive selector and return selection result or None if cancelled.
+        """Показывает интерактивный селектор и возвращает результат выбора или None при отмене.
+        
+        Процесс:
+        1. Захватывает скриншот всего виртуального экрана
+        2. Показывает полноэкранное окно с затемнённым скриншотом
+        3. При перетаскивании мышью показывает оригинальные пиксели в выбранной области
+        4. При отпускании мыши возвращает выбранную область
+        5. При нажатии ESC возвращает None (отмена)
+        
+        Returns:
+            RegionSelectionResult с выбранной областью и обрезанным изображением,
+            или None, если выбор был отменён (ESC) или область слишком мала (< 2x2 пикселя)
+        
+        Примечание:
+            Окно закрывается автоматически после выбора или отмены.
+            Минимальный размер выбранной области: 2x2 пикселя.
         """
         import tkinter as tk
         from PIL import Image, ImageEnhance, ImageTk

@@ -1,9 +1,14 @@
-"""Layout engine: fit translated text into OCR line boxes with per-line font sizing.
+"""Модуль расчёта размещения текста с построчным размещением (linefit).
 
-This module calculates font size based on the height of each recognized line box,
-remembers line positions, and outputs translated text line-by-line in those positions.
-If the translated text takes more lines than recognized, the font size is iteratively
-reduced until it fits.
+Этот модуль рассчитывает размер шрифта на основе высоты каждой распознанной строки,
+запоминает позиции строк и выводит переведённый текст построчно в этих позициях.
+Если переведённый текст занимает больше строк, чем было распознано, размер шрифта
+итеративно уменьшается до тех пор, пока текст не уместится.
+
+Особенности:
+- Точное размещение перевода по строкам оригинала
+- Автоматическое уменьшение шрифта при переполнении
+- Сохранение структуры многострочного текста
 """
 
 from __future__ import annotations
@@ -17,14 +22,20 @@ from common.models import OCRResult, Screenshot, TextLayout
 
 
 class LineFitLayout(LayoutModule):
-    """
-    Line-fit layout:
-    - Calculates font size based on each line box height using canvas text measurement
-    - Remembers position of each line
-    - Outputs translated text line-by-line in saved coordinates
-    - Calculates how many lines the translated text will take (by actually measuring it)
-    - If text takes fewer lines: uses calculated font size for that number of lines
-    - If text takes more lines: reduces font size by coefficient and repeats until it fits
+    """Модуль расчёта размещения текста с построчным размещением.
+    
+    Алгоритм работы:
+    1. Вычисляет размер шрифта на основе высоты каждой строки (bbox) с использованием измерения текста
+    2. Запоминает позицию каждой строки
+    3. Выводит переведённый текст построчно в сохранённых координатах
+    4. Вычисляет, сколько строк займёт переведённый текст (путём реального измерения)
+    5. Если текст занимает меньше строк: использует вычисленный размер шрифта для этого количества строк
+    6. Если текст занимает больше строк: уменьшает размер шрифта на коэффициент и повторяет до умещения
+    
+    Преимущества:
+    - Точное соответствие перевода строкам оригинала
+    - Плавное уменьшение шрифта при необходимости
+    - Сохранение визуальной структуры текста
     """
 
     def __init__(
@@ -34,15 +45,33 @@ class LineFitLayout(LayoutModule):
         padding_y: int = 6,
         shrink_coeff: float = 0.95,
     ):
+        """Инициализирует модуль расчёта размещения с построчным размещением.
+        
+        Args:
+            font_path: Путь к файлу шрифта (.ttf/.otf) или None (шрифт по умолчанию)
+            padding_x: Горизонтальный отступ от краёв bbox в пикселях (по умолчанию 10)
+            padding_y: Вертикальный отступ от краёв bbox в пикселях (по умолчанию 6)
+            shrink_coeff: Коэффициент уменьшения размера шрифта при переполнении (по умолчанию 0.95)
+                          Используется итеративно: font_size = font_size * shrink_coeff
+        """
         self.font_path = font_path
         self.padding_x = padding_x
         self.padding_y = padding_y
         self.shrink_coeff = float(shrink_coeff)
-        # 1x1 canvas for text measurement (PIL)
+        # Создаём минимальный canvas (1x1) для измерения текста через PIL
         self._measure_img = Image.new("RGB", (1, 1))
         self._measure_draw = ImageDraw.Draw(self._measure_img)
 
     def _load_font(self, size: int):
+        """Загружает шрифт указанного размера.
+        
+        Args:
+            size: Размер шрифта в пикселях
+        
+        Returns:
+            Объект шрифта PIL (ImageFont). Если указанный шрифт не загружается,
+            возвращается шрифт по умолчанию.
+        """
         try:
             if self.font_path:
                 return ImageFont.truetype(self.font_path, size)
@@ -51,17 +80,46 @@ class LineFitLayout(LayoutModule):
         return ImageFont.load_default()
 
     def _measure_text(self, text: str, font) -> Tuple[int, int]:
-        """Measure text dimensions (width, height)."""
+        """Измеряет размеры однострочного текста (ширина, высота).
+        
+        Args:
+            text: Текст для измерения
+            font: Шрифт PIL для измерения
+        
+        Returns:
+            Кортеж (ширина, высота) в пикселях
+        """
         bbox = self._measure_draw.textbbox((0, 0), text, font=font)
         return bbox[2] - bbox[0], bbox[3] - bbox[1]
 
     def _measure_multiline(self, text: str, font, spacing: int) -> Tuple[int, int]:
-        """Measure multiline text dimensions (width, height)."""
+        """Измеряет размеры многострочного текста (ширина, высота).
+        
+        Args:
+            text: Многострочный текст для измерения (может содержать '\n')
+            font: Шрифт PIL для измерения
+            spacing: Межстрочный интервал в пикселях
+        
+        Returns:
+            Кортеж (ширина, высота) в пикселях
+        """
         bbox = self._measure_draw.multiline_textbbox((0, 0), text, font=font, spacing=spacing)
         return bbox[2] - bbox[0], bbox[3] - bbox[1]
 
     def _wrap_text_to_width(self, text: str, font, max_width: int) -> List[str]:
-        """Wrap text to fit within max_width, returning list of lines."""
+        """Переносит текст по словам, чтобы уместиться в max_width, возвращая список строк.
+        
+        Разбивает текст на слова и формирует строки, которые не превышают max_width.
+        Если слово слишком длинное, разбивает его по символам.
+        
+        Args:
+            text: Текст для переноса
+            font: Шрифт PIL для измерения ширины
+            max_width: Максимальная ширина строки в пикселях
+        
+        Returns:
+            Список строк текста после переноса
+        """
         text = (text or "").strip()
         if not text:
             return [""]
@@ -106,9 +164,18 @@ class LineFitLayout(LayoutModule):
         return lines or [""]
 
     def _calculate_font_size_for_height(self, line_height: int, min_size: int = 8, max_size: int = 96) -> int:
-        """
-        Calculate font size that fits within line_height using binary search.
-        Returns the largest font size where text height <= line_height.
+        """Вычисляет размер шрифта, который умещается в line_height, используя бинарный поиск.
+        
+        Находит максимальный размер шрифта, при котором высота текста <= line_height.
+        Использует бинарный поиск для эффективного нахождения оптимального размера.
+        
+        Args:
+            line_height: Высота строки в пикселях
+            min_size: Минимальный размер шрифта (по умолчанию 8)
+            max_size: Максимальный размер шрифта (по умолчанию 96)
+        
+        Returns:
+            Размер шрифта в пикселях (самый большой, который умещается в line_height)
         """
         lo = min_size
         hi = min(max_size, max(min_size, line_height))
@@ -130,10 +197,19 @@ class LineFitLayout(LayoutModule):
     def _count_lines_for_text(
         self, text: str, font_size: int, max_width: int, line_height: int
     ) -> Tuple[int, List[str]]:
-        """
-        Calculate how many lines the text will take when wrapped to max_width
-        with given font_size, where each line has height line_height.
-        Returns (number_of_lines, wrapped_lines_list).
+        """Вычисляет, сколько строк займёт текст при переносе на max_width с заданным font_size.
+        
+        Каждая строка имеет высоту line_height. Выполняет реальное измерение текста для точного
+        подсчёта количества строк.
+        
+        Args:
+            text: Текст для измерения
+            font_size: Размер шрифта в пикселях
+            max_width: Максимальная ширина строки в пикселях
+            line_height: Высота одной строки в пикселях
+        
+        Returns:
+            Кортеж (количество_строк, список_перенесённых_строк)
         """
         font = self._load_font(font_size)
         wrapped_lines = self._wrap_text_to_width(text, font, max_width)
@@ -153,11 +229,21 @@ class LineFitLayout(LayoutModule):
         line_boxes: List[Tuple[int, int, int, int]],  # List of (x, y, width, height)
         shrink_coeff: float,
     ) -> Tuple[str, float, List[Tuple[int, int, int, int]]]:
-        """
-        Fit text into the given line boxes.
+        """Размещает текст в заданных строках (line boxes).
+        
+        Вычисляет оптимальный размер шрифта и переносит текст так, чтобы он уместился
+        в доступные строки. Если текст не умещается, итеративно уменьшает размер шрифта.
+        
+        Args:
+            text: Текст для размещения
+            line_boxes: Список прямоугольников строк в формате (x, y, width, height)
+            shrink_coeff: Коэффициент уменьшения размера шрифта при переполнении
         
         Returns:
-            (wrapped_text, font_size, line_boxes_for_output)
+            Кортеж (перенесённый_текст, размер_шрифта, line_boxes_для_вывода)
+            - перенесённый_текст: текст с переносами строк ('\n')
+            - размер_шрифта: финальный размер шрифта в пикселях
+            - line_boxes_для_вывода: список прямоугольников для отрисовки (может быть меньше исходного)
         """
         if not line_boxes:
             return text or "", 12.0, []
@@ -233,8 +319,21 @@ class LineFitLayout(LayoutModule):
         ocr_result: OCRResult,
         translations: List[str],
     ) -> List[TextLayout]:
-        """
-        Calculate layout for translated text, placing it line-by-line in original line positions.
+        """Вычисляет размещение переведённого текста, размещая его построчно в позициях оригинальных строк.
+        
+        Для каждого элемента OCR и соответствующего перевода:
+        1. Извлекает координаты строк из line_bboxes (если есть) или использует основной bbox
+        2. Размещает переведённый текст в этих строках
+        3. Вычисляет оптимальный размер шрифта для каждой строки
+        4. Переносит текст при необходимости
+        
+        Args:
+            screenshot: Исходный скриншот (для контекста, не используется напрямую)
+            ocr_result: Результат OCR с распознанными элементами и их line_bboxes
+            translations: Список переведённых текстов (соответствует ocr_result.elements)
+        
+        Returns:
+            Список TextLayout с размещением текста для каждого элемента
         """
         layouts = []
         

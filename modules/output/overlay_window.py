@@ -1,4 +1,15 @@
-"""Overlay output using a borderless layered window that closes on ESC."""
+"""Модуль вывода через прозрачное наложение (overlay window).
+
+Этот модуль создаёт безрамное прозрачное окно поверх других окон для отображения
+переведённого текста. Окно закрывается по ESC, Space, Enter или клику мыши.
+
+Особенности:
+- Прозрачное наложение поверх других окон
+- Безрамное окно (borderless)
+- Закрытие по ESC/Space/Enter/клику
+- Поддержка индикатора загрузки
+- Поддержка отмены обработки (ESC во время загрузки)
+"""
 from __future__ import annotations
 
 import ctypes
@@ -17,6 +28,16 @@ from core.logger import get_logger
 
 
 def _bgra_from_bgr(img: np.ndarray) -> np.ndarray:
+    """Конвертирует изображение BGR в BGRA, добавляя альфа-канал.
+    
+    Args:
+        img: Изображение в формате BGR (3 канала) или BGRA (4 канала)
+    
+    Returns:
+        Изображение в формате BGRA (4 канала).
+        Если входное изображение уже BGRA, возвращается без изменений.
+        Если BGR, добавляется альфа-канал со значением 255 (полная непрозрачность).
+    """
     if img.shape[2] == 3:
         alpha = np.full((img.shape[0], img.shape[1], 1), 255, dtype=np.uint8)
         return np.concatenate([img, alpha], axis=2)
@@ -64,7 +85,23 @@ class BLENDFUNCTION(ctypes.Structure):
 
 
 def _bitmap_from_buffer(width: int, height: int, bgra: np.ndarray, hdc_screen):
-    """Create DIBSection (32bpp, top-down) and return HBITMAP handle."""
+    """Создаёт DIBSection (32bpp, top-down) и возвращает дескриптор HBITMAP.
+    
+    DIBSection (Device Independent Bitmap Section) - это растровое изображение,
+    которое может быть использовано для прозрачного наложения через UpdateLayeredWindow.
+    
+    Args:
+        width: Ширина изображения в пикселях
+        height: Высота изображения в пикселях
+        bgra: Изображение в формате BGRA (numpy array)
+        hdc_screen: Дескриптор контекста устройства экрана (HDC)
+    
+    Returns:
+        Дескриптор растрового изображения (HBITMAP)
+    
+    Raises:
+        RuntimeError: Если создание DIBSection не удалось
+    """
     bmi = BITMAPINFO()
     bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
     bmi.bmiHeader.biWidth = width
@@ -96,9 +133,29 @@ def _bitmap_from_buffer(width: int, height: int, bgra: np.ndarray, hdc_screen):
 
 
 class OverlayWindow(OutputModule):
+    """Модуль вывода через прозрачное наложение поверх других окон.
+    
+    Создаёт безрамное прозрачное окно Windows (layered window) для отображения
+    переведённого текста поверх исходного окна. Окно работает в отдельном потоке
+    для обработки сообщений Windows.
+    
+    Особенности:
+    - Прозрачное наложение с поддержкой альфа-канала
+    - Окно поверх всех других окон (topmost)
+    - Закрытие по ESC/Space/Enter/клику мыши
+    - Индикатор загрузки во время обработки
+    - Поддержка отмены обработки (ESC во время загрузки)
+    """
+    
+    # Пользовательское сообщение Windows для обновления окна
     WM_UPDATE = win32con.WM_USER + 1
 
     def __init__(self):
+        """Инициализирует модуль прозрачного наложения.
+        
+        Регистрирует класс окна Windows и готовит структуры для создания окна.
+        Окно создаётся в отдельном потоке при первом вызове show() или show_loading().
+        """
         self.hinst = win32gui.GetModuleHandle(None)
         self.class_name = "OverlayWindowClass"
         self._register_class()
@@ -111,6 +168,14 @@ class OverlayWindow(OutputModule):
         self.cancel_requested = False
 
     def _register_class(self):
+        """Регистрирует класс окна Windows для прозрачного наложения.
+        
+        Создаёт класс окна с обработчиками сообщений для закрытия по ESC/клику
+        и обновления содержимого окна.
+        
+        Примечание:
+            Если класс уже зарегистрирован, ошибка игнорируется.
+        """
         wndclass = win32gui.WNDCLASS()
         wndclass.style = win32con.CS_HREDRAW | win32con.CS_VREDRAW
         wndclass.lpfnWndProc = {
@@ -130,12 +195,21 @@ class OverlayWindow(OutputModule):
             pass
 
     def _on_destroy(self, hwnd, msg, wparam, lparam):
+        """Обработчик сообщения WM_DESTROY - закрытие окна.
+        
+        Отправляет сообщение о выходе из цикла сообщений и очищает состояние.
+        """
         win32gui.PostQuitMessage(0)
         self.hwnd = None
         self._thread = None
         return 0
 
     def _on_keydown(self, hwnd, msg, wparam, lparam):
+        """Обработчик нажатия клавиши.
+        
+        В режиме "loading": ESC отменяет обработку и закрывает окно.
+        В режиме "result": ESC/Space/Enter закрывает окно.
+        """
         if self._mode == "loading":
             if wparam == win32con.VK_ESCAPE:
                 self.cancel_requested = True
@@ -148,18 +222,30 @@ class OverlayWindow(OutputModule):
         return win32gui.DefWindowProc(hwnd, msg, wparam, lparam)
 
     def _on_click(self, hwnd, msg, wparam, lparam):
+        """Обработчик клика мыши.
+        
+        В режиме "result": клик закрывает окно.
+        """
         if self._mode == "result":
             win32gui.DestroyWindow(hwnd)
             return 0
         return win32gui.DefWindowProc(hwnd, msg, wparam, lparam)
 
     def _on_killfocus(self, hwnd, msg, wparam, lparam):
+        """Обработчик потери фокуса окном.
+        
+        В режиме "result": потеря фокуса закрывает окно.
+        """
         if self._mode == "result":
             win32gui.DestroyWindow(hwnd)
             return 0
         return win32gui.DefWindowProc(hwnd, msg, wparam, lparam)
 
     def _on_update(self, hwnd, msg, wparam, lparam):
+        """Обработчик пользовательского сообщения WM_UPDATE - обновление содержимого окна.
+        
+        Применяет новое изображение к окну через UpdateLayeredWindow.
+        """
         try:
             if self._latest_frame is None or self._latest_rect is None:
                 return 0
@@ -169,6 +255,14 @@ class OverlayWindow(OutputModule):
         return 0
 
     def _ui_thread(self):
+        """Поток обработки сообщений Windows для окна.
+        
+        Создаёт окно и запускает цикл обработки сообщений Windows.
+        Окно создаётся как layered window (прозрачное наложение) поверх всех окон.
+        
+        Примечание:
+            Этот метод выполняется в отдельном потоке для изоляции UI от основного потока.
+        """
         try:
             hwnd = win32gui.CreateWindowEx(
                 win32con.WS_EX_LAYERED | win32con.WS_EX_TOPMOST | win32con.WS_EX_TOOLWINDOW,
@@ -195,6 +289,18 @@ class OverlayWindow(OutputModule):
             get_logger().error("overlay", "UI thread failed:\n" + traceback.format_exc())
 
     def show(self, image, window_rect: Rect | None):
+        """Отображает изображение в прозрачном окне поверх других окон.
+        
+        Args:
+            image: Изображение для отображения (numpy array BGR)
+            window_rect: Прямоугольник окна для позиционирования overlay.
+                        Если None, используется размер изображения с позицией (0, 0)
+        
+        Примечание:
+            Изображение конвертируется в BGRA для поддержки прозрачности.
+            Окно позиционируется согласно window_rect и отображается поверх всех окон.
+            Окно можно закрыть по ESC/Space/Enter/клику мыши.
+        """
         if image is None:
             return
         if window_rect is None:
@@ -210,6 +316,19 @@ class OverlayWindow(OutputModule):
             win32gui.PostMessage(self.hwnd, self.WM_UPDATE, 0, 0)
 
     def _apply_frame(self, hwnd: int, bgra: np.ndarray, window_rect: Rect):
+        """Применяет изображение к прозрачному окну через UpdateLayeredWindow.
+        
+        Создаёт DIBSection из изображения и обновляет содержимое layered window.
+        Окно позиционируется согласно window_rect и показывается поверх всех окон.
+        
+        Args:
+            hwnd: Дескриптор окна (HWND)
+            bgra: Изображение в формате BGRA (numpy array)
+            window_rect: Прямоугольник для позиционирования окна
+        
+        Raises:
+            ctypes.WinError: Если UpdateLayeredWindow не удался
+        """
         h, w = bgra.shape[:2]
 
         hdc_screen = win32gui.GetDC(0)
@@ -260,6 +379,19 @@ class OverlayWindow(OutputModule):
         win32gui.ReleaseDC(0, hdc_screen)
 
     def show_loading(self, window_rect: Rect | None):
+        """Показывает индикатор загрузки в прозрачном окне.
+        
+        Создаёт полупрозрачное окно с текстом "wait... in progress" для информирования
+        пользователя о процессе обработки. В этом режиме можно отменить обработку по ESC.
+        
+        Args:
+            window_rect: Прямоугольник окна для позиционирования индикатора.
+                        Если None, индикатор не показывается.
+        
+        Примечание:
+            Индикатор имеет полупрозрачный фон (альфа = 160) для видимости фона.
+            В режиме "loading" ESC устанавливает флаг cancel_requested для отмены обработки.
+        """
         if window_rect is None:
             return
         w, h = window_rect.width, window_rect.height
@@ -288,6 +420,15 @@ class OverlayWindow(OutputModule):
             get_logger().err("overlay", f"show_loading failed: {exc}")
 
     def _ensure_thread(self):
+        """Убеждается, что поток UI запущен и окно создано.
+        
+        Проверяет, существует ли окно. Если нет, создаёт новый поток UI и ждёт
+        создания окна (до 2 секунд).
+        
+        Примечание:
+            Используется перед отправкой сообщений окну, чтобы гарантировать,
+            что окно существует и готово к обновлению.
+        """
         if self.hwnd and win32gui.IsWindow(self.hwnd):
             return
         if self._thread is None or not self._thread.is_alive():

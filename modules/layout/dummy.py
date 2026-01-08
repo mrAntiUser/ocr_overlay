@@ -1,5 +1,8 @@
+"""Модуль расчёта размещения текста (dummy/fit layout).
 
-"""Layout engine: fit translated text into OCR boxes (wrap + font size)."""
+Этот модуль размещает переведённый текст в ограничивающих рамках (bbox) OCR элементов,
+перенося текст по ширине и подбирая максимальный размер шрифта, который умещается в bbox.
+"""
 
 from __future__ import annotations
 
@@ -12,10 +15,17 @@ from common.models import TextLayout
 
 
 class DummyLayout(LayoutModule):
-    """
-    Fit layout:
-    - Wraps text to bbox width by inserting '\\n'
-    - Picks the largest font size that fits into bbox (width+height)
+    """Модуль расчёта размещения текста с автоматическим переносом и подбором размера шрифта.
+    
+    Алгоритм работы:
+    - Переносит текст по ширине bbox, вставляя '\n' между строками
+    - Подбирает максимальный размер шрифта, который умещается в bbox (по ширине и высоте)
+    - Использует бинарный поиск для эффективного нахождения оптимального размера
+    
+    Особенности:
+    - Сохраняет существующие переносы строк ('\n') в тексте
+    - При автоматическом переносе однострочного текста дополнительно уменьшает шрифт
+      на коэффициент autowrap_multiline_font_scale для предотвращения переполнения
     """
 
     def __init__(
@@ -25,15 +35,35 @@ class DummyLayout(LayoutModule):
         padding_y: int = 6,
         autowrap_multiline_font_scale: float = 0.5,
     ):
+        """Инициализирует модуль расчёта размещения текста.
+        
+        Args:
+            font_path: Путь к файлу шрифта (.ttf/.otf) или None (шрифт по умолчанию)
+            padding_x: Горизонтальный отступ от краёв bbox в пикселях (по умолчанию 10)
+            padding_y: Вертикальный отступ от краёв bbox в пикселях (по умолчанию 6)
+            autowrap_multiline_font_scale: Коэффициент уменьшения шрифта при автоматическом переносе
+                                         однострочного текста (по умолчанию 0.5)
+                                         Используется для предотвращения переполнения из-за различий
+                                         в измерении размера текста между расчётом и реальной отрисовкой
+        """
         self.font_path = font_path
         self.padding_x = padding_x
         self.padding_y = padding_y
         self.autowrap_multiline_font_scale = float(autowrap_multiline_font_scale)
-        # 1x1 canvas for text measurement (PIL)
+        # Создаём минимальный canvas (1x1) для измерения текста через PIL
         self._measure_img = Image.new("RGB", (1, 1))
         self._measure_draw = ImageDraw.Draw(self._measure_img)
 
     def _load_font(self, size: int):
+        """Загружает шрифт указанного размера.
+        
+        Args:
+            size: Размер шрифта в пикселях
+        
+        Returns:
+            Объект шрифта PIL (ImageFont). Если указанный шрифт не загружается,
+            возвращается шрифт по умолчанию.
+        """
         try:
             if self.font_path:
                 return ImageFont.truetype(self.font_path, size)
@@ -42,11 +72,32 @@ class DummyLayout(LayoutModule):
         return ImageFont.load_default()
 
     def _measure_multiline(self, text: str, font, spacing: int) -> Tuple[int, int]:
+        """Измеряет размеры многострочного текста (ширина, высота).
+        
+        Args:
+            text: Многострочный текст для измерения (может содержать '\n')
+            font: Шрифт PIL для измерения
+            spacing: Межстрочный интервал в пикселях
+        
+        Returns:
+            Кортеж (ширина, высота) в пикселях
+        """
         bbox = self._measure_draw.multiline_textbbox((0, 0), text, font=font, spacing=spacing)
         return bbox[2] - bbox[0], bbox[3] - bbox[1]
 
     def _split_long_token(self, token: str, font, max_width: int) -> List[str]:
-        # Worst case: break a long token by characters.
+        """Разбивает слишком длинное слово по символам (крайний случай).
+        
+        Используется, когда даже одно слово не умещается в max_width.
+        
+        Args:
+            token: Слово для разбиения
+            font: Шрифт PIL для измерения
+            max_width: Максимальная ширина в пикселях
+        
+        Returns:
+            Список частей слова, каждая из которых умещается в max_width
+        """
         out: List[str] = []
         cur = ""
         for ch in token:
@@ -62,6 +113,16 @@ class DummyLayout(LayoutModule):
         return out
 
     def _wrap_paragraph(self, text: str, font, max_width: int) -> List[str]:
+        """Переносит абзац текста по словам, чтобы уместиться в max_width.
+        
+        Args:
+            text: Текст абзаца для переноса
+            font: Шрифт PIL для измерения ширины
+            max_width: Максимальная ширина строки в пикселях
+        
+        Returns:
+            Список строк текста после переноса
+        """
         text = (text or "").strip()
         if not text:
             return [""]
@@ -80,7 +141,7 @@ class DummyLayout(LayoutModule):
                     lines.append(cur)
                     cur = w
 
-            # Handle ultra-long tokens that still don't fit.
+            # Обрабатываем сверхдлинные слова, которые всё ещё не умещаются
             width, _ = self._measure_multiline(cur, font, spacing=0)
             if width > max_width:
                 parts = self._split_long_token(cur, font, max_width=max_width)
@@ -91,7 +152,18 @@ class DummyLayout(LayoutModule):
         return lines or [""]
 
     def _wrap_preserving_newlines(self, text: str, font, max_width: int) -> str:
-        # Keep existing '\\n' as hard breaks, but wrap each paragraph to width.
+        """Переносит текст, сохраняя существующие переносы строк ('\n') как жёсткие разрывы.
+        
+        Каждый абзац (между '\n') переносится отдельно по ширине max_width.
+        
+        Args:
+            text: Текст для переноса (может содержать '\n')
+            font: Шрифт PIL для измерения ширины
+            max_width: Максимальная ширина строки в пикселях
+        
+        Returns:
+            Текст с переносами, где существующие '\n' сохранены, а новые добавлены по ширине
+        """
         parts = (text or "").split("\n")
         out_lines: List[str] = []
         for p in parts:
@@ -102,10 +174,24 @@ class DummyLayout(LayoutModule):
         return "\n".join(out_lines)
 
     def _fit_text(self, text: str, box_w: int, box_h: int, line_spacing: float) -> Tuple[str, float]:
+        """Размещает текст в прямоугольнике, подбирая оптимальный размер шрифта.
+        
+        Использует бинарный поиск для нахождения максимального размера шрифта,
+        при котором текст умещается в box_w x box_h с учётом отступов.
+        
+        Args:
+            text: Текст для размещения
+            box_w: Ширина прямоугольника в пикселях
+            box_h: Высота прямоугольника в пикселях
+            line_spacing: Межстрочный интервал (1.0 = обычный)
+        
+        Returns:
+            Кортеж (перенесённый_текст, размер_шрифта)
+        """
         max_w = max(1, box_w - self.padding_x)
         max_h = max(1, box_h - self.padding_y)
 
-        # Search font size. Upper bound: bbox height, but clamp for sanity.
+        # Бинарный поиск размера шрифта. Верхняя граница: высота bbox, но ограничена для разумности
         lo = 10
         hi = max(lo, min(96, int(box_h)))
         best_size = lo
@@ -125,14 +211,29 @@ class DummyLayout(LayoutModule):
             else:
                 hi = mid - 1
 
-        # Safety: if we had a single-line input but wrapping introduced multiple lines,
-        # shrink font size a bit to account for measurement/rendering differences.
+        # Защита: если вход был однострочным, но перенос создал несколько строк,
+        # уменьшаем размер шрифта немного, чтобы учесть различия в измерении/отрисовке
         if (not had_hard_breaks) and ("\n" in (best_text or "")):
             best_size = max(8, int(best_size * self.autowrap_multiline_font_scale))
 
         return best_text, float(best_size)
 
     def calculate(self, screenshot, ocr_result, translations):
+        """Вычисляет размещение переведённого текста в ограничивающих рамках OCR элементов.
+        
+        Для каждого элемента OCR и соответствующего перевода:
+        1. Размещает текст в bbox элемента с учётом отступов
+        2. Подбирает максимальный размер шрифта, при котором текст умещается
+        3. Переносит текст по ширине при необходимости
+        
+        Args:
+            screenshot: Исходный скриншот (для контекста, не используется напрямую)
+            ocr_result: Результат OCR с распознанными элементами
+            translations: Список переведённых текстов (соответствует ocr_result.elements)
+        
+        Returns:
+            Список TextLayout с размещением текста для каждого элемента
+        """
         layouts = []
         for elem, text in zip(ocr_result.elements, translations):
             raw = text if isinstance(text, str) else str(text)

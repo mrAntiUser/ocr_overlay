@@ -1,7 +1,18 @@
-"""Composite screenshot module with multiple fallbacks:
-1) DXGI desktop duplication via dxcam (handles GPU-rendered windows like Electron/Chromium/Firefox).
-2) PrintWindow (PW_RENDERFULLCONTENT) for some windows.
-3) GDI BitBlt as a last resort.
+"""Композитный модуль захвата скриншотов с несколькими методами fallback.
+
+Этот модуль пытается захватить окно используя несколько методов в порядке приоритета:
+1) DXGI desktop duplication через dxcam (обрабатывает окна, отрендеренные на GPU, такие как Electron/Chromium/Firefox)
+2) PrintWindow (PW_RENDERFULLCONTENT) для некоторых окон
+3) GDI BitBlt как последний вариант
+
+Преимущества:
+- Надёжный захват различных типов окон
+- Поддержка GPU-рендеринга через dxcam
+- Fallback на альтернативные методы при неудаче
+
+Недостатки:
+- Требует установки dxcam для метода 1 (опционально)
+- Может быть медленнее, чем специализированные методы
 """
 from __future__ import annotations
 
@@ -160,7 +171,28 @@ def _capture_gdi(hwnd: int) -> Optional[Screenshot]:
 
 
 class CompositeScreenshot(ScreenshotModule):
+    """Композитный модуль захвата скриншотов с несколькими методами fallback.
+    
+    Пытается захватить окно используя несколько методов в порядке приоритета:
+    1. dxcam (DXGI desktop duplication) - для GPU-рендеринга
+    2. PrintWindow - для некоторых окон Windows
+    3. GDI BitBlt - последний вариант
+    
+    Если один метод не работает, автоматически пробует следующий.
+    """
+    
     def capture(self, window_handle: int) -> Screenshot:
+        """Захватывает скриншот указанного окна, используя несколько методов fallback.
+        
+        Args:
+            window_handle: Дескриптор окна (HWND) для захвата
+        
+        Returns:
+            Объект Screenshot с захваченным изображением
+        
+        Raises:
+            RuntimeError: Если все методы захвата не удались или window_handle невалиден
+        """
         if not win32gui.IsWindow(window_handle):
             raise RuntimeError(f"Invalid window handle: {window_handle}")
 

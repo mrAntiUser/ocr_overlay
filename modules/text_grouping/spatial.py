@@ -1,8 +1,13 @@
-"""Heuristic text grouping module (words/lines -> sentence-like blocks).
+"""Модуль эвристической группировки текста (слова/строки -> блоки, похожие на предложения).
 
-Goal:
-- Take OCR word/line boxes and group neighboring fragments horizontally into a larger block.
-- Preserve bounding boxes so translated text can be drawn in the correct position later.
+Цель:
+- Взять элементы OCR (слова/строки) и сгруппировать соседние фрагменты горизонтально в большие блоки.
+- Сохранить ограничивающие рамки, чтобы переведённый текст можно было нарисовать в правильной позиции.
+
+Алгоритм:
+1. Кластеризация элементов в строки на основе близости по Y-координате и вертикального перекрытия
+2. Внутри каждой строки объединение соседей, если горизонтальный зазор мал
+3. Опционально: объединение соседних строк вертикально в многострочные блоки ("абзацы")
 """
 
 from __future__ import annotations
@@ -90,11 +95,17 @@ class _LineCluster:
 
 
 class SpatialTextGrouping(TextGroupingModule):
-    """
-    Simple spatial grouping:
-    1) cluster elements into lines using y-center proximity + vertical overlap
-    2) within each line, join neighbors if horizontal gap is small
-    3) optionally merge neighboring lines vertically into multi-line blocks ("paragraphs")
+    """Модуль пространственной группировки текста.
+    
+    Простая пространственная группировка:
+    1. Кластеризация элементов в строки на основе близости центров по Y и вертикального перекрытия
+    2. Внутри каждой строки объединение соседей, если горизонтальный зазор мал
+    3. Опционально: объединение соседних строк вертикально в многострочные блоки ("абзацы")
+    
+    Особенности:
+    - Сохраняет структуру многострочного текста (использует '\n' между строками)
+    - Учитывает размер шрифта для определения разных абзацев
+    - Сохраняет line_bboxes для точного размещения перевода построчно
     """
 
     def __init__(
@@ -108,6 +119,17 @@ class SpatialTextGrouping(TextGroupingModule):
         min_paragraph_x_overlap: float = 0.35,
         font_size_tolerance: float = 0.2,
     ):
+        """Инициализирует модуль пространственной группировки текста.
+        
+        Args:
+            min_vertical_overlap: Минимальное вертикальное перекрытие для объединения в строку (0.0-1.0)
+            max_line_y_gap_ratio: Максимальный зазор по Y относительно высоты строки для объединения
+            max_word_gap_ratio: Максимальный горизонтальный зазор между словами относительно высоты
+            enable_paragraph_merge: Включить ли объединение строк в абзацы (многострочные блоки)
+            max_paragraph_y_gap_ratio: Максимальный вертикальный зазор для объединения в абзац
+            min_paragraph_x_overlap: Минимальное горизонтальное перекрытие для объединения в абзац
+            font_size_tolerance: Погрешность размера шрифта для определения разных абзацев (0.0-1.0)
+        """
         self.min_vertical_overlap = min_vertical_overlap
         self.max_line_y_gap_ratio = max_line_y_gap_ratio
         self.max_word_gap_ratio = max_word_gap_ratio

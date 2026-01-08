@@ -91,6 +91,14 @@ _IsWindowVisible = ctypes.windll.user32.IsWindowVisible
 
 
 def _get_pids_by_name(process_name: str) -> list[int]:
+    """Находит все PID процессов, имя которых содержит указанную подстроку.
+    
+    Args:
+        process_name: Подстрока для поиска в имени процесса (без учёта регистра)
+    
+    Returns:
+        Список PID процессов, соответствующих критерию
+    """
     if not process_name:
         return []
     name = process_name.lower()
@@ -98,9 +106,18 @@ def _get_pids_by_name(process_name: str) -> list[int]:
 
 
 def _get_hwnds_for_pid(pid: int) -> list[int]:
+    """Находит все дескрипторы окон (HWND) для указанного PID процесса.
+    
+    Args:
+        pid: PID процесса для поиска окон
+    
+    Returns:
+        Список дескрипторов окон (HWND), принадлежащих процессу
+    """
     hwnds: list[int] = []
 
     def callback(hwnd, _hwnds):
+        """Callback для перечисления окон."""
         _, found_pid = win32process.GetWindowThreadProcessId(hwnd)
         if pid == found_pid:
             _hwnds.append(hwnd)
@@ -111,8 +128,17 @@ def _get_hwnds_for_pid(pid: int) -> list[int]:
 
 
 def find_window_by_process_name(process_name: str) -> int | None:
-    """
-    Find first visible window for any process whose name contains process_name (case-insensitive).
+    """Находит первое видимое окно для любого процесса, имя которого содержит process_name.
+    
+    Поиск выполняется без учёта регистра. Перебирает все процессы, имена которых содержат
+    указанную подстроку, и возвращает первое видимое окно.
+    
+    Args:
+        process_name: Подстрока для поиска в имени процесса (без учёта регистра)
+                     Например, "chrome" найдёт окна процесса "chrome.exe"
+    
+    Returns:
+        Дескриптор окна (HWND) или None, если окно не найдено
     """
     for pid in _get_pids_by_name(process_name):
         for hwnd in _get_hwnds_for_pid(pid):
