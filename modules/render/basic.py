@@ -70,33 +70,66 @@ class BasicRenderer(RenderModule):
             luminance = 0.299 * avg_color[2] + 0.587 * avg_color[1] + 0.114 * avg_color[0]
             text_color = (0, 0, 0) if luminance > 128 else (255, 255, 255)
 
+            # Optional: line-accurate placement (each rendered line has its own bbox in screen coords).
+            # We still blur the full layout bbox above.
+            lines = (layout.text or "").splitlines() or [""]
+            line_boxes = None
+            if getattr(layout, "line_bboxes", None):
+                try:
+                    if len(layout.line_bboxes) >= len(lines):
+                        line_boxes = layout.line_bboxes[: len(lines)]
+                except Exception:  # noqa: BLE001
+                    line_boxes = None
+
             # Draw text in black
             if self.ft2:
                 font_height = max(12, int(layout.font_size))
                 try:
-                    # Support multiline text by drawing each line separately.
-                    lines = (layout.text or "").splitlines() or [""]
                     sizes = [self.ft2.getTextSize(line, fontHeight=font_height, thickness=-1) for line in lines]
                     # Each size: ((w,h), baseline)
-                    line_heights = [whb[0][1] for whb in sizes]
-                    baselines = [whb[1] for whb in sizes]
-                    total_h = sum(line_heights) + int((len(lines) - 1) * font_height * (layout.line_spacing - 1.0))
-                    start_y = y + max(0, (h - total_h) // 2)
+                    if line_boxes is not None:
+                        # Draw each line in its corresponding bbox (screen coords -> image coords).
+                        for (line, ((_, th), _bl), lb) in zip(lines, sizes, line_boxes):
+                            lx = lb.x - screenshot.window_rect.x
+                            ly = lb.y - screenshot.window_rect.y
+                            lw = lb.width
+                            lh = lb.height
+                            # Clamp to image bounds
+                            lx = max(0, lx)
+                            ly = max(0, ly)
+                            lw = max(1, min(lw, screenshot.width - lx))
+                            lh = max(1, min(lh, screenshot.height - ly))
+                            baseline_y = ly + max(0, (lh - th) // 2) + th
+                            self.ft2.putText(
+                                img,
+                                line,
+                                (lx + 5, baseline_y),
+                                fontHeight=font_height,
+                                color=text_color,
+                                thickness=-1,
+                                line_type=cv2.LINE_AA,
+                                bottomLeftOrigin=False,
+                            )
+                    else:
+                        # Default behavior: center multiline block inside the bbox.
+                        line_heights = [whb[0][1] for whb in sizes]
+                        total_h = sum(line_heights) + int((len(lines) - 1) * font_height * (layout.line_spacing - 1.0))
+                        start_y = y + max(0, (h - total_h) // 2)
 
-                    cy = start_y
-                    for (line, ((_, lh), bl)) in zip(lines, sizes):
-                        ty = cy + lh  # baseline-ish
-                        self.ft2.putText(
-                            img,
-                            line,
-                            (x + 5, ty),
-                            fontHeight=font_height,
-                            color=text_color,
-                            thickness=-1,
-                            line_type=cv2.LINE_AA,
-                            bottomLeftOrigin=False,
-                        )
-                        cy += lh + int(font_height * (layout.line_spacing - 1.0))
+                        cy = start_y
+                        for (line, ((_, lh), _bl)) in zip(lines, sizes):
+                            ty = cy + lh  # baseline-ish
+                            self.ft2.putText(
+                                img,
+                                line,
+                                (x + 5, ty),
+                                fontHeight=font_height,
+                                color=text_color,
+                                thickness=-1,
+                                line_type=cv2.LINE_AA,
+                                bottomLeftOrigin=False,
+                            )
+                            cy += lh + int(font_height * (layout.line_spacing - 1.0))
                     continue
                 except Exception as exc:  # noqa: BLE001
                     get_logger().err("render", f"FreeType draw failed, fallback to Hershey: {exc}")
@@ -112,47 +145,90 @@ class BasicRenderer(RenderModule):
                     else ImageFont.load_default()
                 )
                 text = layout.text or ""
-                # Use multiline helpers when '\n' present.
-                if "\n" in text:
-                    bbox = draw.multiline_textbbox((0, 0), text, font=font, spacing=int(font_height * (layout.line_spacing - 1.0)))
-                    text_h = bbox[3] - bbox[1]
-                    ty = y + (h - text_h) // 2
-                    draw.multiline_text(
-                        (x + 5, ty),
-                        text,
-                        font=font,
-                        fill=text_color[::-1],
-                        spacing=int(font_height * (layout.line_spacing - 1.0)),
-                    )
+                if line_boxes is not None:
+                    # Draw line-by-line inside provided line boxes.
+                    for line, lb in zip(lines, line_boxes):
+                        lx = lb.x - screenshot.window_rect.x
+                        ly = lb.y - screenshot.window_rect.y
+                        lw = lb.width
+                        lh = lb.height
+                        lx = max(0, lx)
+                        ly = max(0, ly)
+                        lw = max(1, min(lw, screenshot.width - lx))
+                        lh = max(1, min(lh, screenshot.height - ly))
+
+                        bb = draw.textbbox((0, 0), line, font=font)
+                        th = bb[3] - bb[1]
+                        ty = ly + (lh - th) // 2
+                        draw.text((lx + 5, ty), line, font=font, fill=text_color[::-1])  # PIL expects RGB
                 else:
-                    bbox = draw.textbbox((0, 0), text, font=font)
-                    text_h = bbox[3] - bbox[1]
-                    ty = y + (h - text_h) // 2
-                    draw.text((x + 5, ty), text, font=font, fill=text_color[::-1])  # PIL expects RGB
+                    # Default behavior: center multiline block inside the bbox.
+                    if "\n" in text:
+                        bbox = draw.multiline_textbbox(
+                            (0, 0),
+                            text,
+                            font=font,
+                            spacing=int(font_height * (layout.line_spacing - 1.0)),
+                        )
+                        text_h = bbox[3] - bbox[1]
+                        ty = y + (h - text_h) // 2
+                        draw.multiline_text(
+                            (x + 5, ty),
+                            text,
+                            font=font,
+                            fill=text_color[::-1],
+                            spacing=int(font_height * (layout.line_spacing - 1.0)),
+                        )
+                    else:
+                        bbox = draw.textbbox((0, 0), text, font=font)
+                        text_h = bbox[3] - bbox[1]
+                        ty = y + (h - text_h) // 2
+                        draw.text((x + 5, ty), text, font=font, fill=text_color[::-1])  # PIL expects RGB
                 img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
             except Exception as exc:  # noqa: BLE001
                 # Final fallback: Hershey (may show '?' if glyphs absent).
                 font = cv2.FONT_HERSHEY_SIMPLEX
                 font_scale = max(0.3, layout.font_size / 30.0)
                 thickness = max(1, int(layout.font_size / 15))
-                lines = (layout.text or "").splitlines() or [""]
                 # Approx line height
                 (_, th), baseline = cv2.getTextSize("Ag", font, font_scale, thickness)
                 line_h = th + baseline
-                total_h = line_h * len(lines) + int((len(lines) - 1) * line_h * (layout.line_spacing - 1.0))
-                cy = y + max(0, (h - total_h) // 2) + th
-                for line in lines:
-                    cv2.putText(
-                        img,
-                        line,
-                        (x + 5, cy),
-                        font,
-                        font_scale,
-                        text_color,
-                        thickness,
-                        lineType=cv2.LINE_AA,
-                    )
-                    cy += line_h + int(line_h * (layout.line_spacing - 1.0))
+                if line_boxes is not None:
+                    for line, lb in zip(lines, line_boxes):
+                        lx = lb.x - screenshot.window_rect.x
+                        ly = lb.y - screenshot.window_rect.y
+                        lw = lb.width
+                        lh = lb.height
+                        lx = max(0, lx)
+                        ly = max(0, ly)
+                        lw = max(1, min(lw, screenshot.width - lx))
+                        lh = max(1, min(lh, screenshot.height - ly))
+                        cy = ly + max(0, (lh - th) // 2) + th
+                        cv2.putText(
+                            img,
+                            line,
+                            (lx + 5, cy),
+                            font,
+                            font_scale,
+                            text_color,
+                            thickness,
+                            lineType=cv2.LINE_AA,
+                        )
+                else:
+                    total_h = line_h * len(lines) + int((len(lines) - 1) * line_h * (layout.line_spacing - 1.0))
+                    cy = y + max(0, (h - total_h) // 2) + th
+                    for line in lines:
+                        cv2.putText(
+                            img,
+                            line,
+                            (x + 5, cy),
+                            font,
+                            font_scale,
+                            text_color,
+                            thickness,
+                            lineType=cv2.LINE_AA,
+                        )
+                        cy += line_h + int(line_h * (layout.line_spacing - 1.0))
 
         return img
 

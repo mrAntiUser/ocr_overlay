@@ -4,7 +4,7 @@
 между модулями приложения. Все модели используют dataclass для удобства.
 """
 from dataclasses import dataclass
-from typing import List
+from typing import List, Optional
 
 @dataclass
 class Rect:
@@ -61,6 +61,9 @@ class TextElement:
     confidence: float
     level: str
     language: str | None = None
+    # Optional per-line bounding boxes (top-to-bottom) for multi-line grouped elements.
+    # When present, enables line-accurate placement in layout/render stages.
+    line_bboxes: Optional[List["Rect"]] = None
 
 @dataclass
 class OCRResult:
@@ -93,3 +96,6 @@ class TextLayout:
     bbox: Rect
     font_size: float
     line_spacing: float = 1.0
+    # Optional per-line boxes (screen coordinates) to draw each line in.
+    # If provided, renderer should draw line i within line_bboxes[i] (while blurring bbox).
+    line_bboxes: Optional[List[Rect]] = None

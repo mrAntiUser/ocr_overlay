@@ -6,6 +6,7 @@
 from core.app_controller import AppController
 from core.config import AppConfig
 from modules.layout.dummy import DummyLayout
+from modules.layout.linefit import LineFitLayout
 from modules.ocr.dummy import DummyOCR
 from modules.ocr.easyocr_ocr import EasyOCREngine
 from modules.ocr.hf_trocr import HFTrocrOCR, HFTrocrConfig
@@ -109,6 +110,8 @@ def build_app_controller(config: AppConfig) -> AppController:
     merge_lines = bool(getattr(config, "merge_lines", True))
     font_path = getattr(config, "font_path", r"C:/Windows/Fonts/arial.ttf")
     autowrap_scale = float(getattr(config, "autowrap_multiline_font_scale", 0.5))
+    layout_backend = str(getattr(config, "layout_backend", "dummy")).lower().strip()
+    linefit_coeff = float(getattr(config, "linefit_shrink_coeff", 0.95))
 
     # Создаём модуль группировки текста
     if getattr(config, "text_grouping_backend", "spatial").lower() == "dummy":
@@ -116,7 +119,11 @@ def build_app_controller(config: AppConfig) -> AppController:
         text_grouping = DummyTextGrouping()
     else:
         # Пространственная группировка - объединяет близкие элементы
-        text_grouping = SpatialTextGrouping(enable_paragraph_merge=merge_lines)
+        font_size_tolerance = float(getattr(config, "font_size_tolerance", 0.2))
+        text_grouping = SpatialTextGrouping(
+            enable_paragraph_merge=merge_lines,
+            font_size_tolerance=font_size_tolerance,
+        )
 
     # Создаём модуль перевода в зависимости от выбранного бэкенда
     if config.translation_backend.lower() == "argos":
@@ -201,7 +208,10 @@ def build_app_controller(config: AppConfig) -> AppController:
         translator = DummyTranslator()
 
     # Создаём модуль расчёта размещения текста
-    layout = DummyLayout(font_path=font_path, autowrap_multiline_font_scale=autowrap_scale)
+    if layout_backend == "linefit":
+        layout = LineFitLayout(font_path=font_path, shrink_coeff=linefit_coeff)
+    else:
+        layout = DummyLayout(font_path=font_path, autowrap_multiline_font_scale=autowrap_scale)
     # Создаём модуль отрисовки результата
     renderer = BasicRenderer(font_path=font_path)
 
