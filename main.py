@@ -127,9 +127,62 @@ def main():
         # Запускаем обработку в отдельном потоке (daemon=True - завершится при выходе)
         threading.Thread(target=work, daemon=True).start()
 
+    def on_trigger_copy():
+        """Обработчик горячей клавиши для OCR->clipboard (без перевода)."""
+        with processing_lock:
+            if is_processing["flag"]:
+                log.info("main", "Already processing, skip trigger.")
+                return
+            is_processing["flag"] = True
+
+        def work():
+            try:
+                if getattr(config, "capture_mode", "window").lower() == "region":
+                    sel = region_selector.select()
+                    if sel is None:
+                        log.info("main", "Region selection cancelled.")
+                        return
+                    from common.models import Screenshot
+
+                    screenshot = Screenshot(
+                        image=sel.image_bgr,
+                        width=sel.rect.width,
+                        height=sel.rect.height,
+                        scale=1.0,
+                        window_rect=sel.rect,
+                    )
+                    controller.process_screenshot_copy(screenshot)
+                    log.info("main", "Captured region and copied text.")
+                else:
+                    if not config.target_exe:
+                        hwnd = window_manager.get_active_window()
+                        log.info("main", f"Using active window hwnd={hwnd}")
+                    else:
+                        hwnd = window_manager.find_window_by_process_name(config.target_exe)
+                        if hwnd is None:
+                            hwnd = window_manager.find_window_by_exe(
+                                exe_name=config.target_exe,
+                                title_hint=config.window_title_hint,
+                            )
+                    if hwnd is None:
+                        log.warn("main", f"Window for '{config.target_exe}' not found. Open the app and try again.")
+                        return
+
+                    controller.process_copy_text(hwnd)
+                    log.info("main", "Captured window and copied text.")
+            except Exception as exc:  # noqa: BLE001
+                log.error("main", f"Failed to copy text: {exc}")
+            finally:
+                with processing_lock:
+                    is_processing["flag"] = False
+
+        threading.Thread(target=work, daemon=True).start()
+
     # Регистрируем горячую клавишу из конфигурации
     hotkeys.register(config.hotkey, on_trigger)
     log.info("main", f"Hotkey '{config.hotkey}' registered. Press it to capture.")
+    hotkeys.register(getattr(config, "hotkey_copy_text", "ctrl+alt+F7"), on_trigger_copy)
+    log.info("main", f"Hotkey '{getattr(config, 'hotkey_copy_text', 'ctrl+alt+F7')}' registered. Press it to copy text.")
     log.info("main", "Press Ctrl+C in this console to quit.")
     # Запускаем бесконечный цикл ожидания горячих клавиш
     hotkeys.run_forever()

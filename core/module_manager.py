@@ -225,6 +225,8 @@ def build_app_controller(config: AppConfig) -> AppController:
         # Сохранение в файлы изображений
         output = FileOutput(directory="outputs")
 
+    overlay_close_delay_s = float(getattr(config, "overlay_close_delay_s", 2.0))
+
     return AppController(
         screenshot=screenshot,
         ocr=ocr,
@@ -234,6 +236,7 @@ def build_app_controller(config: AppConfig) -> AppController:
         renderer=renderer,
         output=output,
         debug=debug,
+        overlay_close_delay_s=overlay_close_delay_s,
         source_lang=config.source_lang,
         target_lang=config.target_lang,
     )

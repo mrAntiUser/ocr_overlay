@@ -10,6 +10,7 @@ from pathlib import Path
 from textwrap import wrap
 
 from core.logger import get_logger
+from core.clipboard import copy_text
 from common.interfaces import (
     ScreenshotModule,
     OCRModule,
@@ -43,6 +44,7 @@ class AppController:
         renderer: RenderModule,
         output: OutputModule,
         debug: bool = False,
+        overlay_close_delay_s: float = 2.0,
         source_lang: str | None = "en",
         target_lang: str = "ru",
     ):
@@ -57,6 +59,7 @@ class AppController:
             renderer: Модуль отрисовки результата
             output: Модуль вывода результата (overlay или файл)
             debug: Включить режим отладки (сохранение промежуточных результатов)
+            overlay_close_delay_s: Задержка (в секундах) перед автозакрытием overlay при копировании текста
             source_lang: Исходный язык для перевода (None = автоопределение)
             target_lang: Целевой язык для перевода
         """
@@ -68,9 +71,127 @@ class AppController:
         self.renderer = renderer
         self.output = output
         self.debug = debug
+        self.overlay_close_delay_s = float(overlay_close_delay_s)
         self.source_lang = source_lang
         self.target_lang = target_lang
         self._debug_dir = Path(__file__).resolve().parents[1] / ".tmp"
+
+    def process_copy_text(self, window_handle: int):
+        """Захватывает окно, распознаёт текст и копирует его в буфер (без перевода)."""
+        log = get_logger()
+        t0 = datetime.now()
+        log.info("app", f"[copy] Capturing window hwnd={window_handle} ...")
+        screenshot = self.screenshot.capture(window_handle)
+        t_cap = datetime.now()
+        ts = t_cap.strftime("%Y%m%d_%H%M%S_%f")[:-3]
+        log.info(
+            "app",
+            f"[copy] Capture done: {screenshot.width}x{screenshot.height}, "
+            f"rect=({screenshot.window_rect.x},{screenshot.window_rect.y},"
+            f"{screenshot.window_rect.width},{screenshot.window_rect.height})",
+        )
+        self._process_screenshot_copy(screenshot=screenshot, t0=t0, t_cap=t_cap, ts=ts)
+
+    def process_screenshot_copy(self, screenshot):
+        """Обрабатывает уже захваченный скриншот: OCR -> clipboard (без перевода)."""
+        t0 = datetime.now()
+        t_cap = datetime.now()
+        ts = t_cap.strftime("%Y%m%d_%H%M%S_%f")[:-3]
+        self._process_screenshot_copy(screenshot=screenshot, t0=t0, t_cap=t_cap, ts=ts)
+
+    def _process_screenshot_copy(self, *, screenshot, t0: datetime, t_cap: datetime, ts: str):
+        """Внутренний метод для обработки скриншота и копирования текста в буфер обмена.
+        
+        Выполняет упрощённый процесс без перевода:
+        1. Сохраняет скриншот для отладки (если включен debug режим)
+        2. Показывает индикатор загрузки
+        3. Распознаёт текст (OCR)
+        4. Группирует текстовые элементы для более читаемого результата
+        5. Копирует текст в буфер обмена
+        6. Показывает сообщение "copied" или "copy failed" в overlay
+        7. Автоматически закрывает overlay через overlay_close_delay_s секунд
+        
+        Args:
+            screenshot: Захваченный скриншот для обработки
+            t0: Время начала процесса (для логирования)
+            t_cap: Время завершения захвата скриншота (для логирования)
+            ts: Временная метка в формате строки (для сохранения отладочных файлов)
+        
+        Примечания:
+            - Этот метод не выполняет перевод текста, только распознавание и копирование
+            - Сообщение в overlay закрывается автоматически через overlay_close_delay_s секунд
+            - Если output модуль не поддерживает show_message, используется show_loading (без автозакрытия)
+        """
+        log = get_logger()
+
+        # Сохранение скриншота для отладки (если включен debug режим)
+        if self.debug:
+            try:
+                self._debug_dir.mkdir(parents=True, exist_ok=True)
+                out_path = self._debug_dir / f"capture_{ts}.png"
+                if screenshot.image is not None:
+                    cv2.imwrite(str(out_path), screenshot.image)
+            except Exception as exc:  # noqa: BLE001
+                log.err("app", f"Debug capture save failed: {exc}")
+
+        # Показываем индикатор загрузки сразу после захвата
+        try:
+            self.output.show_loading(screenshot.window_rect)
+        except Exception as exc:  # noqa: BLE001
+            log.err("app", f"Loading overlay failed: {exc}")
+
+        # Распознавание текста (OCR)
+        log.info("app", "[copy] Running OCR ...")
+        ocr_result = self.ocr.recognize(screenshot)
+        t_ocr = datetime.now()
+        if getattr(self.output, "cancel_requested", False):
+            log.warn("app", "[copy] Cancelled during OCR.")
+            return
+        log.info(
+            "app",
+            f"[copy] OCR done: elements={len(ocr_result.elements)}, "
+            f"text_len={len(ocr_result.full_text) if ocr_result.full_text else 0}",
+        )
+
+        # Группировка текста для получения более читаемого full_text
+        grouped = self.text_grouping.group(screenshot, ocr_result)
+        text = (grouped.full_text or ocr_result.full_text or "").strip()
+        # Если full_text пустой, собираем текст из элементов
+        if not text and grouped.elements:
+            text = "\n".join([e.text for e in grouped.elements if e.text]).strip()
+
+        # Копирование текста в буфер обмена
+        try:
+            copy_text(text)
+            copied_msg = "copied"
+            log.info("app", f"[copy] Copied to clipboard: chars={len(text)}")
+        except Exception as exc:  # noqa: BLE001
+            copied_msg = "copy failed"
+            log.err("app", f"[copy] Clipboard copy failed: {exc}")
+
+        # Показываем сообщение "copied"/"copy failed" в overlay и автозакрываем через overlay_close_delay_s
+        try:
+            if hasattr(self.output, "show_message"):
+                # Используем show_message для отображения сообщения с автозакрытием
+                self.output.show_message(
+                    copied_msg,
+                    screenshot.window_rect,
+                    auto_close_s=self.overlay_close_delay_s,
+                )
+            else:
+                # Fallback: используем show_loading (без автозакрытия)
+                self.output.show_loading(screenshot.window_rect)
+        except Exception as exc:  # noqa: BLE001
+            log.err("app", f"[copy] Overlay message failed: {exc}")
+
+        # Логирование времени выполнения
+        t_done = datetime.now()
+        log.info(
+            "app",
+            f"[copy] Done. (capture {(t_cap-t0).total_seconds():.3f}s, "
+            f"ocr {(t_ocr-t_cap).total_seconds():.3f}s, "
+            f"total {(t_done-t0).total_seconds():.3f}s)",
+        )
 
     def _debug_save_translation(
         self,

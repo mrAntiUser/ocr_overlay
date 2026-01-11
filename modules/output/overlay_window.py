@@ -166,6 +166,7 @@ class OverlayWindow(OutputModule):
         self._thread = None
         self._mode = "idle"  # "loading" or "result"
         self.cancel_requested = False
+        self._close_timer: threading.Timer | None = None
 
     def _register_class(self):
         """Регистрирует класс окна Windows для прозрачного наложения.
@@ -213,6 +214,10 @@ class OverlayWindow(OutputModule):
         if self._mode == "loading":
             if wparam == win32con.VK_ESCAPE:
                 self.cancel_requested = True
+                win32gui.DestroyWindow(hwnd)
+                return 0
+        elif self._mode == "message":
+            if wparam in (win32con.VK_ESCAPE, win32con.VK_SPACE, win32con.VK_RETURN):
                 win32gui.DestroyWindow(hwnd)
                 return 0
         else:  # result
@@ -311,9 +316,45 @@ class OverlayWindow(OutputModule):
         self._latest_rect = window_rect
         self._mode = "result"
         self.cancel_requested = False
+        self._cancel_auto_close()
         self._ensure_thread()
         if self.hwnd:
             win32gui.PostMessage(self.hwnd, self.WM_UPDATE, 0, 0)
+
+    def show_message(self, text: str, window_rect: Rect | None, *, auto_close_s: float = 0.0):
+        """Показывает короткое сообщение в оверлее и (опционально) автоматически закрывает окно."""
+        if window_rect is None:
+            return
+        w, h = window_rect.width, window_rect.height
+        overlay = np.zeros((h, w, 3), dtype=np.uint8)
+        # Centered text
+        msg = text or ""
+        (tw, th), baseline = cv2.getTextSize(msg, cv2.FONT_HERSHEY_SIMPLEX, 1.0, 2)
+        x = max(10, (w - tw) // 2)
+        y = max(10 + th, (h + th) // 2)
+        cv2.putText(
+            overlay,
+            msg,
+            (x, y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            1.0,
+            (255, 255, 255),
+            2,
+            lineType=cv2.LINE_AA,
+        )
+        alpha = np.full((h, w, 1), 160, dtype=np.uint8)
+        bgra = np.concatenate([overlay, alpha], axis=2)
+        try:
+            self._latest_frame = bgra
+            self._latest_rect = window_rect
+            self._mode = "message"
+            self.cancel_requested = False
+            self._ensure_thread()
+            if self.hwnd:
+                win32gui.PostMessage(self.hwnd, self.WM_UPDATE, 0, 0)
+            self._schedule_auto_close(auto_close_s)
+        except Exception as exc:  # noqa: BLE001
+            get_logger().err("overlay", f"show_message failed: {exc}")
 
     def _apply_frame(self, hwnd: int, bgra: np.ndarray, window_rect: Rect):
         """Применяет изображение к прозрачному окну через UpdateLayeredWindow.
@@ -413,11 +454,46 @@ class OverlayWindow(OutputModule):
             self._latest_rect = window_rect
             self._mode = "loading"
             self.cancel_requested = False
+            self._cancel_auto_close()
             self._ensure_thread()
             if self.hwnd:
                 win32gui.PostMessage(self.hwnd, self.WM_UPDATE, 0, 0)
         except Exception as exc:  # noqa: BLE001
             get_logger().err("overlay", f"show_loading failed: {exc}")
+
+    def _cancel_auto_close(self):
+        t = self._close_timer
+        self._close_timer = None
+        if t is not None:
+            try:
+                t.cancel()
+            except Exception:
+                pass
+
+    def _schedule_auto_close(self, auto_close_s: float):
+        self._cancel_auto_close()
+        try:
+            sec = float(auto_close_s)
+        except Exception:
+            sec = 0.0
+        if sec <= 0:
+            if self.hwnd and win32gui.IsWindow(self.hwnd):
+                try:
+                    win32gui.PostMessage(self.hwnd, win32con.WM_CLOSE, 0, 0)
+                except Exception:
+                    pass
+            return
+
+        def _close():
+            try:
+                if self.hwnd and win32gui.IsWindow(self.hwnd):
+                    win32gui.PostMessage(self.hwnd, win32con.WM_CLOSE, 0, 0)
+            except Exception:
+                pass
+
+        self._close_timer = threading.Timer(sec, _close)
+        self._close_timer.daemon = True
+        self._close_timer.start()
 
     def _ensure_thread(self):
         """Убеждается, что поток UI запущен и окно создано.
