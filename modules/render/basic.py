@@ -29,7 +29,14 @@ class BasicRenderer(RenderModule):
       3. OpenCV Hershey - последний вариант (может показывать '?' для отсутствующих символов)
     """
     
-    def __init__(self, font_path: Optional[str] = None):
+    def __init__(
+        self,
+        font_path: Optional[str] = None,
+        *,
+        colorize_text: bool = True,
+        contrast_threshold: float = 15.0,
+        background_mode: str = "blur",
+    ):
         """Инициализирует модуль отрисовки текста.
         
         Args:
@@ -44,6 +51,9 @@ class BasicRenderer(RenderModule):
             3. OpenCV Hershey (fallback)
         """
         self.font_path = font_path
+        self.colorize_text = bool(colorize_text)
+        self.contrast_threshold = float(contrast_threshold)
+        self.background_mode = (background_mode or "blur").lower().strip()
         self.ft2 = None
         self._warned_no_freetype = False
         if font_path and hasattr(cv2, "freetype"):
@@ -54,19 +64,135 @@ class BasicRenderer(RenderModule):
                 get_logger().err("render", f"Failed to init FreeType font '{font_path}': {exc}")
                 self.ft2 = None
         elif font_path and not hasattr(cv2, "freetype"):
-            # OpenCV built without freetype; we'll rely on PIL instead.
+            # OpenCV собран без freetype; используем PIL как резервный вариант.
             self.ft2 = None
 
-        # PIL font fallback for Cyrillic if FreeType is unavailable.
+        # Резервный шрифт для PIL (для кириллицы), если FreeType недоступен.
         try:
             if font_path and os.path.isfile(font_path):
                 self.pil_font_path = font_path
             else:
-                # Use bundled DejaVuSans if available.
+                # Используем встроенный DejaVuSans, если он доступен.
                 self.pil_font_path = "DejaVuSans.ttf"
-            # Lazy load in render to allow dynamic sizing.
+            # Загружаем шрифт лениво в render(), чтобы поддерживать динамический размер.
         except Exception:
             self.pil_font_path = None
+
+    @staticmethod
+    def _luminance(bgr: np.ndarray) -> float:
+        # bgr может быть shape (3,) и иметь тип float/int
+        return float(0.299 * bgr[2] + 0.587 * bgr[1] + 0.114 * bgr[0])
+
+    @staticmethod
+    def _estimate_text_color_bgr(roi_bgr: np.ndarray) -> tuple[int, int, int] | None:
+        """
+        Приближённая оценка цвета *переднего плана* (текста) внутри ROI.
+
+        Стратегия:
+        - Берём выборку пикселей и запускаем k-means (k=2) в пространстве LAB.
+        - Предполагаем, что меньший кластер соответствует тексту (пикселей текста обычно меньше).
+        - Возвращаем центроид кластера в формате BGR.
+
+        Возвращает None, если ROI слишком маленький или оценка не удалась.
+        """
+        try:
+            if roi_bgr is None or roi_bgr.size == 0:
+                return None
+            h, w = roi_bgr.shape[:2]
+            if h < 6 or w < 6:
+                return None
+
+            # Уменьшаем ROI для скорости
+            max_side = 180
+            if max(h, w) > max_side:
+                scale = max_side / float(max(h, w))
+                roi_small = cv2.resize(roi_bgr, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+            else:
+                roi_small = roi_bgr
+
+            lab = cv2.cvtColor(roi_small, cv2.COLOR_BGR2LAB)
+            pixels = lab.reshape(-1, 3).astype(np.float32)
+
+            # Берём не больше N пикселей, чтобы k-means работал быстро
+            n = pixels.shape[0]
+            max_n = 2500
+            if n > max_n:
+                idx = np.random.choice(n, size=max_n, replace=False)
+                pixels = pixels[idx]
+
+            criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 20, 1.0)
+            _compactness, labels, centers = cv2.kmeans(
+                pixels,
+                2,
+                None,
+                criteria,
+                3,
+                cv2.KMEANS_PP_CENTERS,
+            )
+            labels = labels.flatten()
+            counts = np.bincount(labels, minlength=2).astype(np.int64)
+
+            # Выбираем меньший кластер как "текст".
+            # Даже если кластеры сильно несбалансированы (почти один цвет), это обычно нормально,
+            # т.к. текст занимает меньшую площадь. Если кластеры близки по размеру, всё равно принимаем.
+            text_idx = int(np.argmin(counts))
+            lab_color = centers[text_idx].reshape(1, 1, 3).astype(np.uint8)
+            bgr = cv2.cvtColor(lab_color, cv2.COLOR_LAB2BGR).reshape(3)
+            return int(bgr[0]), int(bgr[1]), int(bgr[2])
+        except Exception:  # noqa: BLE001
+            return None
+
+    @staticmethod
+    def _estimate_fg_bg_colors_bgr(roi_bgr: np.ndarray) -> tuple[tuple[int, int, int] | None, tuple[int, int, int] | None]:
+        """Оценивает цвет текста (FG) и фона (BG) внутри ROI.
+
+        Возвращает (fg_bgr, bg_bgr). Может вернуть None для любого из цветов, если оценка не удалась.
+        """
+        try:
+            if roi_bgr is None or roi_bgr.size == 0:
+                return None, None
+            h, w = roi_bgr.shape[:2]
+            if h < 6 or w < 6:
+                return None, None
+
+            max_side = 180
+            if max(h, w) > max_side:
+                scale = max_side / float(max(h, w))
+                roi_small = cv2.resize(roi_bgr, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+            else:
+                roi_small = roi_bgr
+
+            lab = cv2.cvtColor(roi_small, cv2.COLOR_BGR2LAB)
+            pixels = lab.reshape(-1, 3).astype(np.float32)
+            n = pixels.shape[0]
+            max_n = 2500
+            if n > max_n:
+                idx = np.random.choice(n, size=max_n, replace=False)
+                pixels = pixels[idx]
+
+            criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 20, 1.0)
+            _compactness, labels, centers = cv2.kmeans(
+                pixels,
+                2,
+                None,
+                criteria,
+                3,
+                cv2.KMEANS_PP_CENTERS,
+            )
+            labels = labels.flatten()
+            counts = np.bincount(labels, minlength=2).astype(np.int64)
+            fg_idx = int(np.argmin(counts))
+            bg_idx = int(np.argmax(counts))
+
+            fg_lab = centers[fg_idx].reshape(1, 1, 3).astype(np.uint8)
+            bg_lab = centers[bg_idx].reshape(1, 1, 3).astype(np.uint8)
+            fg = cv2.cvtColor(fg_lab, cv2.COLOR_LAB2BGR).reshape(3)
+            bg = cv2.cvtColor(bg_lab, cv2.COLOR_LAB2BGR).reshape(3)
+            fg_bgr = (int(fg[0]), int(fg[1]), int(fg[2]))
+            bg_bgr = (int(bg[0]), int(bg[1]), int(bg[2]))
+            return fg_bgr, bg_bgr
+        except Exception:  # noqa: BLE001
+            return None, None
 
     def render(self, screenshot: Screenshot, layouts: list[TextLayout]):
         """Отрисовывает переведённый текст поверх скриншота согласно размещению.
@@ -101,27 +227,55 @@ class BasicRenderer(RenderModule):
                 layout.bbox.width,
                 layout.bbox.height,
             )
-            # Clamp to image bounds
+            # Ограничиваем координаты границами изображения
             x = max(0, x)
             y = max(0, y)
             w = max(1, min(w, screenshot.width - x))
             h = max(1, min(h, screenshot.height - y))
 
-            # Blur the region behind the text to improve readability.
-            roi = img[y : y + h, x : x + w]
-            if roi.size > 0:
-                blurred = cv2.GaussianBlur(roi, ksize=(0, 0), sigmaX=5)
-                img[y : y + h, x : x + w] = blurred
-                avg_color = blurred.mean(axis=(0, 1))  # BGR
+            # Сохраняем оригинальный ROI для оценки цвета (до размытия).
+            roi_orig = img[y : y + h, x : x + w].copy()
+
+            # Подготавливаем фон под текст: blur или заливка средним цветом фона.
+            avg_color = np.array([255, 255, 255], dtype=np.float32)
+            if self.background_mode == "solid":
+                _fg_est, bg_est = self._estimate_fg_bg_colors_bgr(roi_orig)
+                if bg_est is None:
+                    # fallback: средний цвет ROI
+                    if roi_orig.size > 0:
+                        bg_arr = roi_orig.mean(axis=(0, 1))
+                    else:
+                        bg_arr = np.array([0, 0, 0], dtype=np.float32)
+                else:
+                    bg_arr = np.array(bg_est, dtype=np.float32)
+                img[y : y + h, x : x + w] = np.clip(bg_arr, 0, 255).astype(np.uint8)
+                avg_color = bg_arr
             else:
-                avg_color = np.array([255, 255, 255])
+                # blur (по умолчанию)
+                roi = img[y : y + h, x : x + w]
+                if roi.size > 0:
+                    blurred = cv2.GaussianBlur(roi, ksize=(0, 0), sigmaX=5)
+                    img[y : y + h, x : x + w] = blurred
+                    avg_color = blurred.mean(axis=(0, 1))  # BGR
+                else:
+                    avg_color = np.array([255, 255, 255], dtype=np.float32)
 
-            # Choose text color with contrast to background (simple threshold).
-            luminance = 0.299 * avg_color[2] + 0.587 * avg_color[1] + 0.114 * avg_color[0]
+            # Выбираем цвет текста:
+            # - если цветной режим включён: пытаемся взять цвет исходного текста (FG)
+            # - если выключён или оценка ненадёжна: используем чёрный/белый по яркости фона
+            bg_l = self._luminance(np.array(avg_color, dtype=np.float32))
+            luminance = bg_l
             text_color = (0, 0, 0) if luminance > 128 else (255, 255, 255)
+            if self.colorize_text:
+                fg_est, _bg_est2 = self._estimate_fg_bg_colors_bgr(roi_orig)
+                if fg_est is not None:
+                    fg_arr = np.array(fg_est, dtype=np.float32)
+                    fg_l = self._luminance(fg_arr)
+                    if abs(bg_l - fg_l) >= self.contrast_threshold:
+                        text_color = (int(fg_arr[0]), int(fg_arr[1]), int(fg_arr[2]))
 
-            # Optional: line-accurate placement (each rendered line has its own bbox in screen coords).
-            # We still blur the full layout bbox above.
+            # Опционально: построчное размещение (у каждой строки свой bbox в экранных координатах).
+            # При этом размываем всё равно весь bbox layout выше.
             lines = (layout.text or "").splitlines() or [""]
             line_boxes = None
             if getattr(layout, "line_bboxes", None):
@@ -131,20 +285,20 @@ class BasicRenderer(RenderModule):
                 except Exception:  # noqa: BLE001
                     line_boxes = None
 
-            # Draw text in black
+            # Отрисовка текста (если доступен FreeType — используем его)
             if self.ft2:
                 font_height = max(12, int(layout.font_size))
                 try:
                     sizes = [self.ft2.getTextSize(line, fontHeight=font_height, thickness=-1) for line in lines]
-                    # Each size: ((w,h), baseline)
+                    # Каждый размер: ((w,h), baseline)
                     if line_boxes is not None:
-                        # Draw each line in its corresponding bbox (screen coords -> image coords).
+                        # Рисуем каждую строку в её bbox (экранные координаты -> координаты изображения).
                         for (line, ((_, th), _bl), lb) in zip(lines, sizes, line_boxes):
                             lx = lb.x - screenshot.window_rect.x
                             ly = lb.y - screenshot.window_rect.y
                             lw = lb.width
                             lh = lb.height
-                            # Clamp to image bounds
+                            # Ограничиваем границами изображения
                             lx = max(0, lx)
                             ly = max(0, ly)
                             lw = max(1, min(lw, screenshot.width - lx))
@@ -161,14 +315,14 @@ class BasicRenderer(RenderModule):
                                 bottomLeftOrigin=False,
                             )
                     else:
-                        # Default behavior: center multiline block inside the bbox.
+                        # Поведение по умолчанию: центрируем многострочный блок внутри bbox.
                         line_heights = [whb[0][1] for whb in sizes]
                         total_h = sum(line_heights) + int((len(lines) - 1) * font_height * (layout.line_spacing - 1.0))
                         start_y = y + max(0, (h - total_h) // 2)
 
                         cy = start_y
                         for (line, ((_, lh), _bl)) in zip(lines, sizes):
-                            ty = cy + lh  # baseline-ish
+                            ty = cy + lh  # приблизительная baseline
                             self.ft2.putText(
                                 img,
                                 line,
@@ -184,7 +338,7 @@ class BasicRenderer(RenderModule):
                 except Exception as exc:  # noqa: BLE001
                     get_logger().err("render", f"FreeType draw failed, fallback to Hershey: {exc}")
 
-            # Fallback to PIL draw to ensure Cyrillic glyphs.
+            # Резервный вариант: отрисовка через PIL (надёжная поддержка кириллицы).
             try:
                 pil_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
                 draw = ImageDraw.Draw(pil_img)
@@ -196,7 +350,7 @@ class BasicRenderer(RenderModule):
                 )
                 text = layout.text or ""
                 if line_boxes is not None:
-                    # Draw line-by-line inside provided line boxes.
+                    # Рисуем построчно внутри заданных bbox строк.
                     for line, lb in zip(lines, line_boxes):
                         lx = lb.x - screenshot.window_rect.x
                         ly = lb.y - screenshot.window_rect.y
@@ -210,9 +364,9 @@ class BasicRenderer(RenderModule):
                         bb = draw.textbbox((0, 0), line, font=font)
                         th = bb[3] - bb[1]
                         ty = ly + (lh - th) // 2
-                        draw.text((lx + 5, ty), line, font=font, fill=text_color[::-1])  # PIL expects RGB
+                        draw.text((lx + 5, ty), line, font=font, fill=text_color[::-1])  # PIL ожидает RGB
                 else:
-                    # Default behavior: center multiline block inside the bbox.
+                    # Поведение по умолчанию: центрируем многострочный блок внутри bbox.
                     if "\n" in text:
                         bbox = draw.multiline_textbbox(
                             (0, 0),
@@ -233,14 +387,14 @@ class BasicRenderer(RenderModule):
                         bbox = draw.textbbox((0, 0), text, font=font)
                         text_h = bbox[3] - bbox[1]
                         ty = y + (h - text_h) // 2
-                        draw.text((x + 5, ty), text, font=font, fill=text_color[::-1])  # PIL expects RGB
+                        draw.text((x + 5, ty), text, font=font, fill=text_color[::-1])  # PIL ожидает RGB
                 img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
             except Exception as exc:  # noqa: BLE001
-                # Final fallback: Hershey (may show '?' if glyphs absent).
+                # Последний резервный вариант: Hershey (может показывать '?' если нет глифов).
                 font = cv2.FONT_HERSHEY_SIMPLEX
                 font_scale = max(0.3, layout.font_size / 30.0)
                 thickness = max(1, int(layout.font_size / 15))
-                # Approx line height
+                # Приблизительная высота строки
                 (_, th), baseline = cv2.getTextSize("Ag", font, font_scale, thickness)
                 line_h = th + baseline
                 if line_boxes is not None:

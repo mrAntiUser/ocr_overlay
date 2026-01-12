@@ -213,7 +213,12 @@ def build_app_controller(config: AppConfig) -> AppController:
     else:
         layout = DummyLayout(font_path=font_path, autowrap_multiline_font_scale=autowrap_scale)
     # Создаём модуль отрисовки результата
-    renderer = BasicRenderer(font_path=font_path)
+    renderer = BasicRenderer(
+        font_path=font_path,
+        colorize_text=bool(getattr(config, "renderer_colorize_text", True)),
+        contrast_threshold=float(getattr(config, "renderer_contrast_threshold", 15.0)),
+        background_mode=str(getattr(config, "renderer_background_mode", "blur")),
+    )
 
     # Создаём модуль вывода результата
     if getattr(config, "output_backend", "file") == "overlay":
