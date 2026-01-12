@@ -143,12 +143,33 @@ python main.py
 - **Горячая клавиша быстрого копирования**: настраивается в `config.py` (по умолчанию `Ctrl+Alt+F7`)
   - Запускает упрощённый процесс: захват → OCR → группировка → копирование в буфер обмена (без перевода)
   - Показывает сообщение "copied" в overlay и автоматически закрывает его через заданное время
+- **Горячая клавиша перезагрузки конфигурации**: настраивается в `config.py` (по умолчанию `Ctrl+Shift+F7`)
+  - Перечитывает `config.json` и применяет новые настройки без перезапуска приложения
+  - Пересобирает контроллер и перерегистрирует горячие клавиши
 - **Закрытие оверлея**: `ESC`, `Space`, `Enter` или клик мышью
 - **Отмена обработки**: `ESC` во время загрузки
 
 ### Конфигурация
 
-Все параметры настраиваются в файле `core/config.py` через класс `AppConfig`. Откройте файл и измените нужные параметры:
+Все параметры настраиваются через файл `config.json` в корне проекта или напрямую в `core/config.py` через класс `AppConfig`.
+
+#### Использование config.json
+
+Приложение автоматически загружает настройки из файла `config.json` при запуске. Если файл не существует, используются значения по умолчанию из `core/config.py`.
+
+**Создание конфигурационного файла:**
+1. Скопируйте `config.example.json` в `config.json`
+2. Отредактируйте `config.json` и измените нужные параметры
+3. Сохраните файл
+4. Нажмите горячую клавишу `Ctrl+Shift+F7` (по умолчанию) для применения изменений без перезапуска
+
+**Особенности:**
+- Ключи, начинающиеся с `"//"`, считаются комментариями и игнорируются
+- Неизвестные ключи игнорируются с предупреждением в логах
+- При ошибках загрузки используются значения по умолчанию
+- Изменения применяются без перезапуска приложения по горячей клавише `hotkey_reload_config`
+
+**Подробное описание всех параметров** см. в комментариях к классу `AppConfig` в файле `core/config.py`.
 
 #### Основные параметры
 
@@ -158,6 +179,9 @@ hotkey: str = "ctrl+alt+shift+F7"
 
 # Горячая клавиша для быстрого копирования текста в буфер обмена (без перевода)
 hotkey_copy_text: str = "ctrl+alt+F7"
+
+# Горячая клавиша для перезагрузки конфигурации из config.json без перезапуска
+hotkey_reload_config: str = "ctrl+shift+F7"
 
 # Режим захвата: "window" или "region"
 capture_mode: str = "region"
@@ -181,6 +205,19 @@ paddleocr_lang: str = "ru"
 
 # Модель HuggingFace TrOCR (если ocr_backend="hf_trocr")
 hf_ocr_model: str = "microsoft/trocr-base-printed"
+
+# Разбивать ли большое изображение на части для TrOCR (если ocr_backend="hf_trocr")
+# True - разбивать на перекрывающиеся регионы (рекомендуется для больших изображений)
+# False - обрабатывать изображение целиком
+hf_trocr_split_image: bool = True
+
+# Максимальный размер изображения (по большей стороне) перед разбиением для TrOCR
+# Если изображение больше и hf_trocr_split_image=True, оно будет разбито на части
+hf_trocr_max_image_size: int = 512
+
+# Перекрытие между частями изображения при разбиении для TrOCR (в пикселях)
+# Используется только если hf_trocr_split_image=True
+hf_trocr_overlap_pixels: int = 50
 
 # Параметры docTR (если ocr_backend="doctr")
 doctr_det_arch: str = "db_resnet50"  # Архитектура детектора
@@ -272,6 +309,21 @@ autowrap_multiline_font_scale: float = 0.5
 # Используется когда перевод занимает больше строк, чем было распознано
 # Шрифт уменьшается итеративно на этот коэффициент до тех пор, пока текст не уместится
 linefit_shrink_coeff: float = 0.95
+
+# Пытаться ли выводить перевод цветом, похожим на исходный цвет текста
+# True - оценивает цвет исходного текста и рисует перевод этим цветом (если контраст достаточен)
+# False - использует только чёрный/белый в зависимости от яркости фона
+renderer_colorize_text: bool = False
+
+# Порог контраста (по яркости) для решения, использовать ли цветной текст
+# Используется только если renderer_colorize_text=True
+# Меньше значение -> чаще используется цветной текст, больше -> чаще fallback на ч/б
+renderer_contrast_threshold: float = 15.0
+
+# Как подготавливать фон под перевод в bbox
+# "blur" - размывать фон (Gaussian blur) для улучшения читаемости
+# "solid" - закрашивать bbox оценённым цветом фона (доминирующий цвет в ROI)
+renderer_background_mode: str = "blur"
 ```
 
 #### Отладка
@@ -296,7 +348,7 @@ log_level: str = "debug"
 
 #### Как изменить горячие клавиши?
 
-Откройте `core/config.py` и измените параметры:
+Откройте `config.json` (или `core/config.py`) и измените параметры:
 
 ```python
 # Горячая клавиша для захвата и перевода
@@ -304,9 +356,14 @@ hotkey: str = "ctrl+alt+shift+F8"  # Ваша комбинация
 
 # Горячая клавиша для быстрого копирования текста (без перевода)
 hotkey_copy_text: str = "ctrl+alt+F8"  # Ваша комбинация
+
+# Горячая клавиша для перезагрузки конфигурации
+hotkey_reload_config: str = "ctrl+shift+F8"  # Ваша комбинация
 ```
 
-**Примечание**: Для быстрого копирования также можно настроить задержку автозакрытия overlay:
+**Примечание**: 
+- Если вы используете `config.json`, после изменения нажмите `hotkey_reload_config` для применения без перезапуска
+- Для быстрого копирования также можно настроить задержку автозакрытия overlay:
 ```python
 overlay_close_delay_s: float = 2.0  # Окно закроется через 2 секунды после показа "copied"
 ```
@@ -321,9 +378,24 @@ overlay_close_delay_s: float = 2.0  # Окно закроется через 2 �
 6. **Yandex Translate**: убедитесь, что указаны `yandex_translate_folder_id` и один из способов аутентификации (`yandex_translate_api_key` или `yandex_translate_iam_token`). См. раздел "Как настроить Yandex Cloud Translate?" ниже.
 7. **Ollama**: убедитесь, что Ollama сервер запущен и доступен по адресу `ollama_url`, а модель `ollama_model` установлена. См. раздел "Как настроить Ollama?" ниже.
 
+#### Как использовать config.json для настройки?
+
+1. Скопируйте `config.example.json` в `config.json` в корне проекта
+2. Отредактируйте `config.json` и измените нужные параметры
+3. Сохраните файл
+4. Нажмите горячую клавишу `Ctrl+Shift+F7` (по умолчанию) для применения изменений
+
+**Преимущества:**
+- Не нужно редактировать код Python
+- Можно комментировать параметры (ключи, начинающиеся с `"//"`)
+- Изменения применяются без перезапуска приложения
+- Если файл не существует или содержит ошибки, используются значения по умолчанию
+
+**Примечание**: Подробное описание всех параметров см. в комментариях к классу `AppConfig` в файле `core/config.py`.
+
 #### Как использовать GPU для ускорения?
 
-В `core/config.py` установите параметры:
+В `config.json` (или `core/config.py`) установите параметры:
 
 ```python
 # Использовать GPU для OCR (распознавание текста)
@@ -342,7 +414,7 @@ use_gpu_translation: bool = True
 
 #### Как сохранить результаты в файлы вместо оверлея?
 
-В `core/config.py` установите:
+В `config.json` (или `core/config.py`) установите:
 
 ```python
 output_backend: str = "file"
@@ -359,6 +431,14 @@ output_backend: str = "file"
 3. Зажмите левую кнопку мыши и выделите область
 4. Отпустите кнопку - выбранная область будет обработана
 5. Нажмите `ESC` для отмены
+
+#### Как перезагрузить конфигурацию без перезапуска?
+
+1. Отредактируйте `config.json` и сохраните изменения
+2. Нажмите горячую клавишу `hotkey_reload_config` (по умолчанию `Ctrl+Shift+F7`)
+3. Приложение перечитает конфигурацию, пересоберёт контроллер и перерегистрирует горячие клавиши
+
+**Примечание**: Если во время перезагрузки выполняется обработка (OCR/перевод), перезагрузка будет пропущена. Попробуйте ещё раз после завершения обработки.
 
 #### Как работает группировка текста в абзацы?
 
@@ -763,12 +843,33 @@ On first run, some models (e.g., Argos Translate) may be downloaded automaticall
 - **Quick copy hotkey**: configured in `config.py` (default `Ctrl+Alt+F7`)
   - Starts simplified process: capture → OCR → grouping → copy to clipboard (no translation)
   - Shows "copied" message in overlay and auto-closes it after specified time
+- **Config reload hotkey**: configured in `config.py` (default `Ctrl+Shift+F7`)
+  - Reloads `config.json` and applies new settings without restarting the application
+  - Rebuilds controller and re-registers hotkeys
 - **Close overlay**: `ESC`, `Space`, `Enter` or mouse click
 - **Cancel processing**: `ESC` during loading
 
 ### Configuration
 
-All parameters are configured in `core/config.py` via the `AppConfig` class. Open the file and modify the needed parameters:
+All parameters are configured via `config.json` file in the project root or directly in `core/config.py` via the `AppConfig` class.
+
+#### Using config.json
+
+The application automatically loads settings from `config.json` on startup. If the file doesn't exist, default values from `core/config.py` are used.
+
+**Creating configuration file:**
+1. Copy `config.example.json` to `config.json`
+2. Edit `config.json` and modify needed parameters
+3. Save the file
+4. Press hotkey `Ctrl+Shift+F7` (default) to apply changes without restart
+
+**Features:**
+- Keys starting with `"//"` are treated as comments and ignored
+- Unknown keys are ignored with a warning in logs
+- On load errors, default values are used
+- Changes are applied without restart via `hotkey_reload_config` hotkey
+
+**Detailed description of all parameters** see in comments to the `AppConfig` class in `core/config.py`.
 
 #### Main parameters
 
@@ -778,6 +879,9 @@ hotkey: str = "ctrl+alt+shift+F7"
 
 # Hotkey for quick text copy to clipboard (without translation)
 hotkey_copy_text: str = "ctrl+alt+F7"
+
+# Hotkey for reloading configuration from config.json without restart
+hotkey_reload_config: str = "ctrl+shift+F7"
 
 # Capture mode: "window" or "region"
 capture_mode: str = "region"
@@ -801,6 +905,19 @@ paddleocr_lang: str = "ru"
 
 # HuggingFace TrOCR model (if ocr_backend="hf_trocr")
 hf_ocr_model: str = "microsoft/trocr-base-printed"
+
+# Whether to split large image into parts for TrOCR (if ocr_backend="hf_trocr")
+# True - split into overlapping regions (recommended for large images)
+# False - process image as a whole
+hf_trocr_split_image: bool = True
+
+# Maximum image size (by larger side) before splitting for TrOCR
+# If image is larger and hf_trocr_split_image=True, it will be split into parts
+hf_trocr_max_image_size: int = 512
+
+# Overlap between image parts when splitting for TrOCR (in pixels)
+# Used only if hf_trocr_split_image=True
+hf_trocr_overlap_pixels: int = 50
 
 # docTR parameters (if ocr_backend="doctr")
 doctr_det_arch: str = "db_resnet50"  # Detector architecture
@@ -892,6 +1009,21 @@ autowrap_multiline_font_scale: float = 0.5
 # Used when translation takes more lines than were recognized
 # Font is iteratively reduced by this coefficient until all text fits
 linefit_shrink_coeff: float = 0.95
+
+# Whether to output translation in color similar to original text color
+# True - estimates original text color and draws translation in that color (if contrast is sufficient)
+# False - uses only black/white depending on background brightness
+renderer_colorize_text: bool = False
+
+# Contrast threshold (by brightness) for deciding whether to use colored text
+# Used only if renderer_colorize_text=True
+# Lower value -> colored text used more often, higher -> more fallback to black/white
+renderer_contrast_threshold: float = 15.0
+
+# How to prepare background under translation in bbox
+# "blur" - blur background (Gaussian blur) to improve readability
+# "solid" - fill bbox with estimated background color (dominant color in ROI)
+renderer_background_mode: str = "solid"
 ```
 
 #### Debugging
@@ -916,7 +1048,7 @@ In `debug` mode, intermediate results are saved to `.tmp/` folder:
 
 #### How to change hotkeys?
 
-Open `core/config.py` and modify parameters:
+Open `config.json` (or `core/config.py`) and modify parameters:
 
 ```python
 # Hotkey for capture and translation
@@ -924,9 +1056,14 @@ hotkey: str = "ctrl+alt+shift+F8"  # Your combination
 
 # Hotkey for quick text copy (without translation)
 hotkey_copy_text: str = "ctrl+alt+F8"  # Your combination
+
+# Hotkey for reloading configuration
+hotkey_reload_config: str = "ctrl+shift+F8"  # Your combination
 ```
 
-**Note**: For quick copy, you can also configure overlay auto-close delay:
+**Note**: 
+- If using `config.json`, after changes press `hotkey_reload_config` to apply without restart
+- For quick copy, you can also configure overlay auto-close delay:
 ```python
 overlay_close_delay_s: float = 2.0  # Window will close 2 seconds after showing "copied"
 ```
@@ -941,9 +1078,24 @@ overlay_close_delay_s: float = 2.0  # Window will close 2 seconds after showing 
 6. **Yandex Translate**: ensure `yandex_translate_folder_id` and one authentication method (`yandex_translate_api_key` or `yandex_translate_iam_token`) are specified. See "How to set up Yandex Cloud Translate?" below.
 7. **Ollama**: ensure Ollama server is running and accessible at `ollama_url`, and model `ollama_model` is installed. See "How to set up Ollama?" below.
 
+#### How to use config.json for configuration?
+
+1. Copy `config.example.json` to `config.json` in the project root
+2. Edit `config.json` and modify needed parameters
+3. Save the file
+4. Press hotkey `Ctrl+Shift+F7` (default) to apply changes
+
+**Advantages:**
+- No need to edit Python code
+- Can comment parameters (keys starting with `"//"`)
+- Changes are applied without restarting the application
+- If file doesn't exist or contains errors, default values are used
+
+**Note**: Detailed description of all parameters see in comments to the `AppConfig` class in `core/config.py`.
+
 #### How to use GPU for acceleration?
 
-In `core/config.py` set parameters:
+In `config.json` (or `core/config.py`) set parameters:
 
 ```python
 # Use GPU for OCR (text recognition)
@@ -962,7 +1114,7 @@ use_gpu_translation: bool = True
 
 #### How to save results to files instead of overlay?
 
-In `core/config.py` set:
+In `config.json` (or `core/config.py`) set:
 
 ```python
 output_backend: str = "file"
@@ -979,6 +1131,14 @@ In `capture_mode="region"`:
 3. Hold left mouse button and select area
 4. Release button - selected area will be processed
 5. Press `ESC` to cancel
+
+#### How to reload configuration without restart?
+
+1. Edit `config.json` and save changes
+2. Press hotkey `hotkey_reload_config` (default `Ctrl+Shift+F7`)
+3. Application will reload configuration, rebuild controller and re-register hotkeys
+
+**Note**: If processing (OCR/translation) is in progress during reload, reload will be skipped. Try again after processing completes.
 
 #### How does text grouping into paragraphs work?
 
