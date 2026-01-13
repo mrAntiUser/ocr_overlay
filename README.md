@@ -8,6 +8,25 @@
 
 ---
 
+## Демонстрация / Demo
+
+### Примеры работы приложения
+
+<div align="center">
+
+**Cultic**  
+![Cultic Demo](doc/screens/cultic.gif)
+
+**Baldur's Gate 3**  
+![Baldur's Gate 3 Demo](doc/screens/bg3_2.gif)
+
+**Battlefield 6**  
+![Battlefield 6 Demo](doc/screens/bf6_1.gif)
+
+</div>
+
+---
+
 ## 🇷🇺 OCR Overlay
 
 Модульное Python-приложение для распознавания текста (OCR) и наложения перевода поверх окон в реальном времени. Поддерживает несколько движков OCR и переводчиков, работает с любыми окнами Windows.
@@ -705,6 +724,25 @@ log_level: str = "debug"
 ---
 
 **Приятного использования!**
+
+---
+
+## Demo
+
+### Application Examples
+
+<div align="center">
+
+**Cultic**  
+![Cultic Demo](doc/screens/cultic.gif)
+
+**Baldur's Gate 3**  
+![Baldur's Gate 3 Demo](doc/screens/bg3_2.gif)
+
+**Battlefield 6**  
+![Battlefield 6 Demo](doc/screens/bf6_1.gif)
+
+</div>
 
 ---
 
