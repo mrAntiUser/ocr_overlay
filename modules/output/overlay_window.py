@@ -15,6 +15,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import threading
+import time
 
 import cv2
 import numpy as np
@@ -157,7 +158,12 @@ class OverlayWindow(OutputModule):
         Окно создаётся в отдельном потоке при первом вызове show() или show_loading().
         """
         self.hinst = win32gui.GetModuleHandle(None)
-        self.class_name = "OverlayWindowClass"
+        # Важно: WNDCLASS.lpfnWndProc здесь привязан к *экземпляру* (bound methods).
+        # Поэтому нельзя переиспользовать одно и то же имя класса для разных экземпляров:
+        # Windows будет использовать wndproc первого зарегистрированного класса, и новые
+        # экземпляры не смогут получать WM_UPDATE корректно (после reload это выглядит
+        # как "оверлей пропал и больше не появляется").
+        self.class_name = f"OverlayWindowClass_{id(self)}"
         self._register_class()
         self.hwnd = None
         self._hwnd_ready = threading.Event()
@@ -203,7 +209,60 @@ class OverlayWindow(OutputModule):
         win32gui.PostQuitMessage(0)
         self.hwnd = None
         self._thread = None
+        # Сбрасываем кадр, чтобы при будущих show() не было шансов "всплыть" старому содержимому.
+        self._latest_frame = None
+        self._latest_rect = None
         return 0
+
+    def close(self, *, wait_s: float = 1.0, reset: bool = True) -> None:
+        """Закрывает overlay-окно и (по возможности) останавливает UI-поток.
+
+        Используется при reload конфигурации: нужно гарантированно убрать старый кадр/размер.
+        Best-effort: не должен бросать исключений.
+        """
+        self._cancel_auto_close()
+        if reset:
+            self._latest_frame = None
+            self._latest_rect = None
+            self._mode = "idle"
+            self.cancel_requested = False
+
+        hwnd = self.hwnd
+        th = self._thread
+        try:
+            if hwnd and win32gui.IsWindow(hwnd):
+                try:
+                    win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
+                except Exception:
+                    pass
+                try:
+                    win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+                except Exception:
+                    pass
+                # Подождём, чтобы окно реально закрылось (иначе может "висеть" старый кадр).
+                try:
+                    deadline = time.time() + max(0.0, float(wait_s))
+                    while time.time() < deadline:
+                        if not win32gui.IsWindow(hwnd):
+                            break
+                        time.sleep(0.02)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        # Пробуем дождаться завершения UI-потока (он daemon, но это помогает на reload).
+        try:
+            if th and th.is_alive():
+                th.join(timeout=max(0.0, float(wait_s)))
+        except Exception:
+            pass
+
+        # Best-effort: освобождаем зарегистрированный класс окна.
+        try:
+            win32gui.UnregisterClass(self.class_name, self.hinst)
+        except Exception:
+            pass
 
     def _on_keydown(self, hwnd, msg, wparam, lparam):
         """Обработчик нажатия клавиши.
