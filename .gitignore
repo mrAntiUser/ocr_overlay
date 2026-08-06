@@ -2,4 +2,4 @@
 /outputs/
 config.json
 __pycache__/
-
+/*.zip
