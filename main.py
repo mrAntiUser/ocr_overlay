@@ -1,325 +1,278 @@
-"""Точка входа для приложения OCR overlay.
+"""Точка входа и главный цикл OCR overlay.
 
-Этот модуль инициализирует приложение, регистрирует горячие клавиши и запускает
-основной цикл обработки. При нажатии горячей клавиши выполняется захват экрана,
-распознавание текста, перевод и отображение результата.
+Глобальные hotkey могут вызываться внутренними потоками библиотеки ``keyboard``.
+Поэтому обработчики только помещают команды в очередь. Главный поток забирает
+команды из очереди и выполняет Tkinter region selector, а тяжёлые OCR/translation
+операции передаёт единственному рабочему потоку.
 """
-import sys
-import warnings
-from pathlib import Path
-import threading
 
-# Добавляем корневую директорию проекта в sys.path для корректной работы импортов
+from __future__ import annotations
+
+import queue
+import sys
+import threading
+import warnings
+from enum import Enum
+from pathlib import Path
+
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.config import AppConfig
-from core.config_loader import load_config_json
-from core.hotkeys import HotkeyManager
-from core.logger import set_level, get_logger
-from core.module_manager import build_app_controller
+from common.models import Screenshot
 from core import window_manager
+from core.cancellation import CancellationToken
+from core.config_loader import load_config_json
+from core.dpi import enable_dpi_awareness
+from core.hotkeys import HotkeyManager
+from core.logger import get_logger, set_level
+from core.module_manager import build_app_controller
 from modules.screenshot.region_selector import RegionSelector
 
 
-def main():
-    """Главная функция приложения.
-    
-    Инициализирует конфигурацию, создаёт контроллер приложения, регистрирует
-    горячие клавиши и запускает бесконечный цикл ожидания нажатий.
-    
-    Процесс работы:
-    1. Загружает конфигурацию из config.json (если существует) или использует значения по умолчанию
-    2. Настраивает уровень логирования согласно конфигурации
-    3. Создаёт контроллер приложения со всеми модулями (OCR, перевод, группировка и т.д.)
-    4. Инициализирует компоненты (селектор области, менеджер горячих клавиш)
-    5. Регистрирует глобальные горячие клавиши:
-       - hotkey: захват и перевод
-       - hotkey_copy_text: быстрый захват и копирование в буфер обмена
-       - hotkey_reload_config: перезагрузка конфигурации
-    6. Запускает бесконечный цикл ожидания нажатий горячих клавиш
-    7. При нажатии горячей клавиши запускает обработку в отдельном потоке
-    
-    Обработка включает:
-    - Захват (окно или область) -> OCR -> группировка -> перевод -> отображение
-    - Или для копирования: захват -> OCR -> группировка -> копирование в буфер
-    
-    Примечания:
-    - Приложение работает до получения KeyboardInterrupt (Ctrl+C)
-    - Все обработки выполняются в отдельных потоках, чтобы не блокировать основной поток
-    - Используется блокировка для предотвращения параллельной обработки нескольких запросов
+class AppState(str, Enum):
+    """Явные состояния жизненного цикла приложения."""
+
+    IDLE = "idle"
+    SELECTING = "selecting"
+    PROCESSING = "processing"
+    SHOWING = "showing"
+    CANCELLING = "cancelling"
+    SHUTDOWN = "shutdown"
+
+
+class ApplicationRuntime:
+    """Последовательно обрабатывает UI-команды и управляет worker-потоком.
+
+    Одновременный запуск двух pipeline запрещён. Это важно не только для UI:
+    многие OCR-модели и HTTP-сессии backend не гарантируют потокобезопасность.
     """
-    # Подавляем предупреждения torch о pin_memory при работе на CPU
-    warnings.filterwarnings("ignore", message=".*pin_memory.*")
 
-    # Инициализация конфигурации и компонентов
-    config_path = ROOT / "config.json"
-    config = load_config_json(config_path)
-    set_level(getattr(config, "log_level", "info"))
-    log = get_logger()
-    log.debug("main", f"Log level set to: {log.level}")
-    controller = build_app_controller(config)
-    region_selector = RegionSelector()
-    hotkeys = HotkeyManager()
-    
-    # Блокировка для предотвращения параллельной обработки нескольких запросов
-    processing_lock = threading.Lock()
-    # Флаг состояния обработки (используется словарь для передачи по ссылке)
-    is_processing = {"flag": False}
+    def __init__(self, config_path: Path) -> None:
+        """Загрузить конфигурацию, собрать контроллер и зарегистрировать hotkey."""
+        self.config_path = config_path
+        self.config = load_config_json(config_path)
+        set_level(getattr(self.config, "log_level", "info"))
+        self.log = get_logger()
+        self.controller = build_app_controller(self.config)
+        self.region_selector = RegionSelector()
+        self.hotkeys = HotkeyManager()
+        self.commands: queue.Queue[str] = queue.Queue()
+        self._state = AppState.IDLE
+        self._state_lock = threading.Lock()
+        self._worker: threading.Thread | None = None
+        self._token: CancellationToken | None = None
+        self._register_hotkeys()
 
-    def register_hotkeys():
-        """Регистрирует все горячие клавиши согласно текущей конфигурации.
-        
-        Очищает ранее зарегистрированные горячие клавиши и регистрирует новые:
-        - hotkey: основная горячая клавиша для захвата и перевода
-        - hotkey_copy_text: горячая клавиша для быстрого копирования текста
-        - hotkey_reload_config: горячая клавиша для перезагрузки конфигурации
-        
-        Примечание: Вызывается при старте приложения и после перезагрузки конфигурации.
-        """
-        hotkeys.clear()
-        # Основная горячая клавиша для захвата и перевода
-        hotkeys.register(config.hotkey, on_trigger)
-        log.info("main", f"Hotkey '{config.hotkey}' registered. Press it to capture.")
+    @property
+    def state(self) -> AppState:
+        """Текущее состояние приложения с потокобезопасным чтением."""
+        with self._state_lock:
+            return self._state
 
-        # Горячая клавиша для быстрого копирования текста в буфер обмена
-        hk_copy = getattr(config, "hotkey_copy_text", "ctrl+alt+F7")
-        hotkeys.register(hk_copy, on_trigger_copy)
-        log.info("main", f"Hotkey '{hk_copy}' registered. Press it to copy text.")
+    def _set_state(self, state: AppState) -> None:
+        """Атомарно изменить состояние приложения."""
+        with self._state_lock:
+            self._state = state
 
-        # Горячая клавиша для перезагрузки конфигурации из config.json
-        hk_reload = getattr(config, "hotkey_reload_config", "ctrl+shift+F7")
-        hotkeys.register(hk_reload, on_reload_config)
-        log.info("main", f"Hotkey '{hk_reload}' registered. Press it to reload config.json.")
+    def _enqueue(self, command: str) -> None:
+        """Передать команду из callback hotkey в главный поток."""
+        self.commands.put(command)
 
-    def on_trigger():
-        """Обработчик нажатия горячей клавиши.
-        
-        Выполняется при нажатии зарегистрированной горячей клавиши.
-        Запускает процесс захвата и обработки в отдельном потоке, чтобы
-        не блокировать основной поток и не мешать обработке других событий.
-        """
-        # Проверяем, не выполняется ли уже обработка
-        with processing_lock:
-            if is_processing["flag"]:
-                log.info("main", "Already processing, skip trigger.")
+    def _register_hotkeys(self) -> None:
+        """Перерегистрировать hotkey согласно актуальной конфигурации."""
+        self.hotkeys.clear()
+        bindings = (
+            (self.config.hotkey, "translate"),
+            (getattr(self.config, "hotkey_copy_text", "ctrl+alt+F7"), "copy"),
+            (getattr(self.config, "hotkey_reload_config", "ctrl+shift+F7"), "reload"),
+        )
+        for hotkey, command in bindings:
+            # Аргумент по умолчанию фиксирует command на текущей итерации цикла.
+            self.hotkeys.register(hotkey, lambda value=command: self._enqueue(value))
+            self.log.info("main", f"Hotkey '{hotkey}' registered for {command}.")
+
+    def _can_start(self) -> bool:
+        """Зарезервировать приложение для новой операции, если оно свободно."""
+        with self._state_lock:
+            if self._state not in (AppState.IDLE, AppState.SHOWING):
+                return False
+            # После тайм-аута библиотечный вызов может ещё завершаться в daemon-потоке.
+            # Новый pipeline нельзя запускать поверх такого вызова.
+            if self.controller.has_active_operations:
+                return False
+            self._state = AppState.PROCESSING
+            return True
+
+    def _resolve_window(self) -> int | None:
+        """Найти активное или указанное в конфигурации окно."""
+        if not self.config.target_exe:
+            return window_manager.get_active_window()
+        hwnd = window_manager.find_window_by_process_name(self.config.target_exe)
+        if hwnd is None:
+            hwnd = window_manager.find_window_by_exe(
+                exe_name=self.config.target_exe,
+                title_hint=self.config.window_title_hint,
+            )
+        return hwnd
+
+    def _select_region(self) -> Screenshot | None:
+        """Выбрать область экрана в главном потоке и создать Screenshot."""
+        self._set_state(AppState.SELECTING)
+        selection = self.region_selector.select()
+        if selection is None:
+            self._set_state(AppState.IDLE)
+            return None
+        return Screenshot(
+            image=selection.image_bgr,
+            width=selection.rect.width,
+            height=selection.rect.height,
+            scale=1.0,
+            window_rect=selection.rect,
+        )
+
+    def _start_capture(self, *, copy_only: bool) -> None:
+        """Подготовить источник изображения и запустить фоновый pipeline."""
+        if not self._can_start():
+            self.log.info("main", f"Application is busy ({self.state.value}); trigger ignored.")
+            return
+
+        output = self.controller.output
+        try:
+            # Новый запуск должен убрать результат предыдущего overlay.
+            output.close(wait_s=0.1, reset=True)
+        except Exception:
+            pass
+
+        screenshot = None
+        hwnd = None
+        if str(getattr(self.config, "capture_mode", "window")).lower() == "region":
+            # Tkinter должен создаваться главным потоком, поэтому выбор выполняется
+            # до запуска worker, а уже готовое изображение передаётся контроллеру.
+            screenshot = self._select_region()
+            if screenshot is None:
                 return
-            is_processing["flag"] = True
+            self._set_state(AppState.PROCESSING)
+        else:
+            hwnd = self._resolve_window()
+            if hwnd is None:
+                self.log.warn("main", f"Window for '{self.config.target_exe}' not found.")
+                self._set_state(AppState.IDLE)
+                return
 
-        def work():
-            """Внутренняя функция для выполнения работы в отдельном потоке.
-            
-            В зависимости от capture_mode:
-            - "region": показывает интерактивный селектор области экрана
-            - "window": захватывает указанное окно или активное окно
-            """
+        token = CancellationToken()
+        self._token = token
+        output.set_cancel_callback(lambda: self._cancel(token))
+        controller = self.controller
+
+        def work() -> None:
+            """Выполнить один из четырёх сценариев захвата/копирования."""
             try:
-                # Режим выбора области на экране
-                if getattr(config, "capture_mode", "window").lower() == "region":
-                    # Показываем интерактивный селектор области
-                    sel = region_selector.select()
-                    if sel is None:
-                        log.info("main", "Region selection cancelled.")
-                        return
-                    from common.models import Screenshot
-
-                    # Создаём объект Screenshot из выбранной области
-                    screenshot = Screenshot(
-                        image=sel.image_bgr,
-                        width=sel.rect.width,
-                        height=sel.rect.height,
-                        scale=1.0,
-                        window_rect=sel.rect,
-                    )
-                    # Обрабатываем скриншот (OCR + перевод + отображение)
-                    controller.process_screenshot(screenshot, window_handle=None)
-                    log.info("main", "Captured region and displayed frame.")
-                else:
-                    # Режим захвата окна
-                    # Если target_exe не указан, используем активное окно
-                    if not config.target_exe:
-                        hwnd = window_manager.get_active_window()
-                        log.info("main", f"Using active window hwnd={hwnd}")
+                if screenshot is not None:
+                    if copy_only:
+                        controller.process_screenshot_copy(screenshot, token=token)
                     else:
-                        # Ищем окно по имени процесса
-                        hwnd = window_manager.find_window_by_process_name(config.target_exe)
-                        if hwnd is None:
-                            # Если не найдено, пробуем найти по имени exe и заголовку
-                            hwnd = window_manager.find_window_by_exe(
-                                exe_name=config.target_exe,
-                                title_hint=config.window_title_hint,
-                            )
-                    if hwnd is None:
-                        log.warn("main", f"Window for '{config.target_exe}' not found. Open the app and try again.")
-                        return
-
-                    # Обрабатываем окно (захват + OCR + перевод + отображение)
-                    controller.process(hwnd)
-                    log.info("main", "Captured and displayed frame.")
-            except Exception as exc:  # noqa: BLE001
-                log.error("main", f"Failed to capture: {exc}")
-            finally:
-                # Снимаем флаг обработки в любом случае (успех или ошибка)
-                with processing_lock:
-                    is_processing["flag"] = False
-
-        # Запускаем обработку в отдельном потоке (daemon=True - завершится при выходе)
-        threading.Thread(target=work, daemon=True).start()
-
-    def on_trigger_copy():
-        """Обработчик горячей клавиши для быстрого копирования текста в буфер обмена.
-        
-        Выполняется при нажатии hotkey_copy_text. Запускает упрощённый процесс:
-        захват -> OCR -> группировка -> копирование в буфер обмена (без перевода).
-        
-        Процесс работы:
-        1. Проверяет, не выполняется ли уже обработка (защита от параллельных вызовов)
-        2. В зависимости от capture_mode:
-           - "region": показывает интерактивный селектор области
-           - "window": захватывает указанное окно или активное окно
-        3. Выполняет OCR и группировку текста
-        4. Копирует распознанный текст в буфер обмена
-        5. Показывает сообщение "copied" в overlay с автозакрытием
-        """
-        with processing_lock:
-            if is_processing["flag"]:
-                log.info("main", "Already processing, skip trigger.")
-                return
-            is_processing["flag"] = True
-
-        def work():
-            """Внутренняя функция для выполнения копирования в отдельном потоке.
-            
-            В зависимости от capture_mode:
-            - "region": показывает интерактивный селектор области экрана
-            - "window": захватывает указанное окно или активное окно
-            """
-            try:
-                # Режим выбора области на экране
-                if getattr(config, "capture_mode", "window").lower() == "region":
-                    # Показываем интерактивный селектор области
-                    sel = region_selector.select()
-                    if sel is None:
-                        log.info("main", "Region selection cancelled.")
-                        return
-                    from common.models import Screenshot
-
-                    # Создаём объект Screenshot из выбранной области
-                    screenshot = Screenshot(
-                        image=sel.image_bgr,
-                        width=sel.rect.width,
-                        height=sel.rect.height,
-                        scale=1.0,
-                        window_rect=sel.rect,
-                    )
-                    # Обрабатываем скриншот (OCR + группировка + копирование в буфер)
-                    controller.process_screenshot_copy(screenshot)
-                    log.info("main", "Captured region and copied text.")
+                        controller.process_screenshot(screenshot, token=token)
+                elif copy_only:
+                    controller.process_copy_text(hwnd, token=token)
                 else:
-                    # Режим захвата окна
-                    # Если target_exe не указан, используем активное окно
-                    if not config.target_exe:
-                        hwnd = window_manager.get_active_window()
-                        log.info("main", f"Using active window hwnd={hwnd}")
-                    else:
-                        # Ищем окно по имени процесса
-                        hwnd = window_manager.find_window_by_process_name(config.target_exe)
-                        if hwnd is None:
-                            # Если не найдено, пробуем найти по имени exe и заголовку
-                            hwnd = window_manager.find_window_by_exe(
-                                exe_name=config.target_exe,
-                                title_hint=config.window_title_hint,
-                            )
-                    if hwnd is None:
-                        log.warn("main", f"Window for '{config.target_exe}' not found. Open the app and try again.")
-                        return
-
-                    # Обрабатываем окно (захват + OCR + группировка + копирование в буфер)
-                    controller.process_copy_text(hwnd)
-                    log.info("main", "Captured window and copied text.")
-            except Exception as exc:  # noqa: BLE001
-                log.error("main", f"Failed to copy text: {exc}")
-            finally:
-                # Снимаем флаг обработки в любом случае (успех или ошибка)
-                with processing_lock:
-                    is_processing["flag"] = False
-
-        # Запускаем обработку в отдельном потоке (daemon=True - завершится при выходе)
-        threading.Thread(target=work, daemon=True).start()
-
-    def on_reload_config():
-        """Обработчик горячей клавиши для перезагрузки конфигурации из config.json.
-        
-        Выполняется при нажатии hotkey_reload_config. Перечитывает config.json и применяет
-        новые настройки без перезапуска приложения.
-        
-        Процесс работы:
-        1. Проверяет, не выполняется ли уже обработка (защита от параллельных вызовов)
-        2. Загружает новую конфигурацию из config.json
-        3. Обновляет уровень логирования
-        4. Пытается закрыть открытый overlay (если есть)
-        5. Пересобирает контроллер приложения с новой конфигурацией
-        6. Перерегистрирует горячие клавиши (включая новую hotkey_reload_config)
-        
-        Примечания:
-        - Если config.json не существует или содержит ошибки, используются значения по умолчанию
-        - Все ошибки логируются, но не прерывают работу приложения
-        - Горячие клавиши перерегистрируются автоматически, включая саму hotkey_reload_config
-        """
-        with processing_lock:
-            if is_processing["flag"]:
-                log.warn("main", "Already processing, skip config reload.")
-                return
-            is_processing["flag"] = True
-
-        def work():
-            """Внутренняя функция для выполнения перезагрузки конфигурации в отдельном потоке."""
-            nonlocal config, controller
-            try:
-                # Загружаем новую конфигурацию из config.json
-                new_cfg = load_config_json(config_path)
-                # Обновляем уровень логирования согласно новой конфигурации
-                set_level(getattr(new_cfg, "log_level", "info"))
-                
-                # Попытка закрыть старый overlay, если он открыт (best-effort)
+                    controller.process(hwnd, token=token)
+            except Exception as exc:
+                self.log.error("main", f"Processing failed: {exc}")
                 try:
-                    out = getattr(controller, "output", None)
-                    hwnd = getattr(out, "hwnd", None)
-                    if hwnd:
-                        import win32gui  # type: ignore
-                        import win32con  # type: ignore
-
-                        if win32gui.IsWindow(hwnd):
-                            # Отправляем сообщение о закрытии окна
-                            win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+                    output.close(wait_s=0.2, reset=True)
                 except Exception:
-                    # Игнорируем ошибки при закрытии overlay
                     pass
-
-                # Пересобираем контроллер с новой конфигурацией
-                controller = build_app_controller(new_cfg)
-                config = new_cfg
-                log.info("main", "Config reloaded and controller rebuilt.")
-                # Перерегистрируем горячие клавиши (включая новую hotkey_reload_config)
-                register_hotkeys()
-            except Exception as exc:  # noqa: BLE001
-                log.error("main", f"Failed to reload config: {exc}")
             finally:
-                # Снимаем флаг обработки в любом случае (успех или ошибка)
-                with processing_lock:
-                    is_processing["flag"] = False
+                # Callback хранит token текущего запуска, поэтому его обязательно
+                # нужно снять перед переходом к следующей операции.
+                output.set_cancel_callback(None)
+                self._token = None
+                self._set_state(
+                    AppState.IDLE if token.is_cancelled else AppState.SHOWING
+                )
 
-        # Запускаем перезагрузку в отдельном потоке (daemon=True - завершится при выходе)
-        threading.Thread(target=work, daemon=True).start()
+        self._worker = threading.Thread(
+            target=work, name="ocr-overlay-pipeline", daemon=True
+        )
+        self._worker.start()
 
-    # Регистрируем горячие клавиши из конфигурации (включая reload)
-    register_hotkeys()
-    log.info("main", "Press Ctrl+C in this console to quit.")
-    # Запускаем бесконечный цикл ожидания горячих клавиш
-    hotkeys.run_forever()
+    def _cancel(self, token: CancellationToken) -> None:
+        """Принять отмену из UI-потока overlay."""
+        token.cancel("Отменено пользователем")
+        self._set_state(AppState.CANCELLING)
+
+    def _reload(self) -> None:
+        """Пересобрать контроллер и hotkey без перезапуска процесса."""
+        if not self._can_start():
+            self.log.warn("main", "Application is busy; config reload ignored.")
+            return
+        old_controller = self.controller
+
+        def work() -> None:
+            """Загрузить модели вне главного цикла, так как сборка может быть долгой."""
+            try:
+                new_config = load_config_json(self.config_path)
+                set_level(getattr(new_config, "log_level", "info"))
+                new_controller = build_app_controller(new_config)
+                old_controller.output.close(wait_s=0.5, reset=True)
+                self.config = new_config
+                self.controller = new_controller
+                self._register_hotkeys()
+                self.log.info("main", "Config reloaded.")
+            except Exception as exc:
+                self.log.error("main", f"Config reload failed: {exc}")
+            finally:
+                self._set_state(AppState.IDLE)
+
+        self._worker = threading.Thread(
+            target=work, name="ocr-overlay-reload", daemon=True
+        )
+        self._worker.start()
+
+    def run(self) -> None:
+        """Запустить главный цикл обработки команд hotkey."""
+        self.log.info("main", "Press Ctrl+C in this console to quit.")
+        try:
+            while self.state != AppState.SHUTDOWN:
+                try:
+                    # Короткий timeout позволяет главному потоку обработать Ctrl+C.
+                    command = self.commands.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if command == "translate":
+                    self._start_capture(copy_only=False)
+                elif command == "copy":
+                    self._start_capture(copy_only=True)
+                elif command == "reload":
+                    self._reload()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self.shutdown()
+
+    def shutdown(self) -> None:
+        """Отменить обработку и best-effort освободить UI-ресурсы."""
+        self._set_state(AppState.SHUTDOWN)
+        if self._token is not None:
+            self._token.cancel("Приложение завершает работу")
+        self.hotkeys.clear()
+        try:
+            self.controller.output.close(wait_s=0.5, reset=True)
+        except Exception:
+            pass
+        worker = self._worker
+        if worker and worker.is_alive():
+            worker.join(timeout=2.0)
+
+
+def main() -> None:
+    """Настроить процесс и запустить runtime."""
+    warnings.filterwarnings("ignore", message=".*pin_memory.*")
+    # DPI awareness важно установить до создания Tkinter и Win32 окон.
+    enable_dpi_awareness()
+    ApplicationRuntime(ROOT / "config.json").run()
 
 
 if __name__ == "__main__":
     main()
-

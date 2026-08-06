@@ -1,6 +1,6 @@
 # OCR Overlay
 
-[![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/Python-3.11-blue.svg)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows-lightgrey.svg)](https://www.microsoft.com/windows)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
@@ -56,7 +56,7 @@
 ### Требования
 
 - **ОС**: Windows 10/11
-- **Python**: 3.8 - 3.11 (для Argos Translate требуется Python ≤3.11)
+- **Python**: 3.11 x64 (основное проверенное окружение)
 - **RAM**: минимум 4 GB (рекомендуется 8+ GB для больших моделей)
 - **GPU**: опционально, ускоряет работу OCR и перевода
 
@@ -184,8 +184,8 @@ python main.py
 
 **Особенности:**
 - Ключи, начинающиеся с `"//"`, считаются комментариями и игнорируются
-- Неизвестные ключи игнорируются с предупреждением в логах
-- При ошибках загрузки используются значения по умолчанию
+- Неизвестные ключи, неверные типы и значения останавливают загрузку с понятной ошибкой
+- Формат конфигурации версионируется через `schema_version`
 - Изменения применяются без перезапуска приложения по горячей клавише `hotkey_reload_config`
 
 **Подробное описание всех параметров** см. в комментариях к классу `AppConfig` в файле `core/config.py`.
@@ -685,13 +685,13 @@ chcp 65001
 
 1. Создайте класс, наследующий `OCRModule` из `common/interfaces.py`
 2. Реализуйте метод `recognize(screenshot: Screenshot) -> OCRResult`
-3. Добавьте создание модуля в `core/module_manager.py`
+3. Зарегистрируйте фабрику через `register_backend` в `core/module_manager.py`
 
 #### Добавление нового модуля перевода
 
 1. Создайте класс, наследующий `TranslationModule`
-2. Реализуйте метод `translate_batch(texts, source_lang, target_lang) -> List[str]`
-3. Добавьте создание модуля в `core/module_manager.py`
+2. Реализуйте `translate_batch`; legacy `list[str]` будет адаптирован к `TranslationBatchResult` автоматически
+3. Зарегистрируйте фабрику через `register_backend` в `core/module_manager.py`
 
 #### Запуск в режиме отладки
 
@@ -775,7 +775,7 @@ A modular Python application for real-time text recognition (OCR) and translatio
 ### Requirements
 
 - **OS**: Windows 10/11
-- **Python**: 3.8 - 3.11 (Argos Translate requires Python ≤3.11)
+- **Python**: 3.11 x64 (primary tested environment)
 - **RAM**: minimum 4 GB (recommended 8+ GB for large models)
 - **GPU**: optional, accelerates OCR and translation
 
@@ -903,7 +903,7 @@ The application automatically loads settings from `config.json` on startup. If t
 
 **Features:**
 - Keys starting with `"//"` are treated as comments and ignored
-- Unknown keys are ignored with a warning in logs
+- Unknown keys, invalid types, and invalid values stop loading with a clear error
 - On load errors, default values are used
 - Changes are applied without restart via `hotkey_reload_config` hotkey
 
@@ -1127,7 +1127,7 @@ overlay_close_delay_s: float = 2.0  # Window will close 2 seconds after showing 
 - No need to edit Python code
 - Can comment parameters (keys starting with `"//"`)
 - Changes are applied without restarting the application
-- If file doesn't exist or contains errors, default values are used
+- Missing files use defaults; invalid files are rejected by the versioned schema
 
 **Note**: Detailed description of all parameters see in comments to the `AppConfig` class in `core/config.py`.
 
@@ -1404,13 +1404,13 @@ Application is built on modular architecture using interfaces:
 
 1. Create class inheriting `OCRModule` from `common/interfaces.py`
 2. Implement method `recognize(screenshot: Screenshot) -> OCRResult`
-3. Add module creation in `core/module_manager.py`
+3. Register its factory with `register_backend` in `core/module_manager.py`
 
 #### Adding new translation module
 
 1. Create class inheriting `TranslationModule`
-2. Implement method `translate_batch(texts, source_lang, target_lang) -> List[str]`
-3. Add module creation in `core/module_manager.py`
+2. Implement `translate_batch`; legacy `list[str]` results are adapted to `TranslationBatchResult` automatically
+3. Register its factory with `register_backend` in `core/module_manager.py`
 
 #### Running in debug mode
 

@@ -1,23 +1,4 @@
-numpy
-opencv-python
-psutil
-pywin32
-keyboard
-pytesseract
-easyocr
-paddleocr
-paddlepaddle
-# `paddleocr` тянет `ruamel.yaml`. Начиная с ruamel.yaml==0.19.0 зависимость переключилась на
-# `ruamel.yaml.clibz`, которая собирается через Zig и часто падает на Windows без установленного Zig.
-# Пин ниже заставляет использовать ruamel.yaml 0.18.x, которая работает с `ruamel.yaml.clib` (есть wheels).
-ruamel.yaml<0.19
-argostranslate
-transformers
-torch
-Pillow
-sacremoses
-dxcam
-googletrans==4.0.0-rc1
-python-doctr[torch]
-requests
-
+# Default Windows installation: base runtime and PaddleOCR.
+# Ollama uses requests from the base group.
+-r requirements/base.txt
+-r requirements/ocr-paddle.txt

@@ -1,0 +1,10 @@
+# Full installation of every backend. This may use several gigabytes.
+-r base.txt
+-r ocr-paddle.txt
+-r ocr-easy.txt
+-r ocr-tesseract.txt
+-r ocr-hf.txt
+-r ocr-doctr.txt
+-r translation-argos.txt
+-r translation-hf.txt
+-r translation-google.txt

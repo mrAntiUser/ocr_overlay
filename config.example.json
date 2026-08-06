@@ -1,25 +1,25 @@
 {
-  "//": "Пример конфигурационного файла для OCR Overlay",
-  "//_instruction": "Скопируйте этот файл в config.json и измените значения по необходимости.",
-  "//_reload": "Для применения изменений без перезапуска нажмите горячую клавишу hotkey_reload_config (по умолчанию Ctrl+Shift+F7).",
-  "//_note": "Неизвестные ключи игнорируются. Ключи, начинающиеся с '//', считаются комментариями.",
-  "//": "Подробное описание всех параметров см. в core/config.py",
+  "//_title": "Пример конфигурационного файла OCR Overlay",
+  "//_instruction": "Скопируйте файл в config.json и измените нужные значения.",
+  "//_validation": "Неизвестные поля, неверные типы и значения теперь считаются ошибкой запуска.",
+  "//_details": "Подробности и переменные окружения описаны в docs/configuration.md.",
+  "schema_version": 1,
 
-  "//": "=== Горячие клавиши ===",
+  "//_hotkeys": "=== Горячие клавиши ===",
   "hotkey": "ctrl+alt+shift+F7",
   "hotkey_copy_text": "ctrl+alt+F7",
   "hotkey_reload_config": "ctrl+shift+F7",
 
-  "//": "=== Режим захвата ===",
+  "//_capture": "=== Режим захвата ===",
   "target_exe": "",
   "window_title_hint": null,
   "capture_mode": "region",
 
-  "//": "=== Производительность (CPU/GPU) ===",
+  "//_performance": "=== Производительность CPU/GPU ===",
   "use_gpu_ocr": true,
   "use_gpu_translation": true,
 
-  "//": "=== OCR (распознавание текста) ===",
+  "//_ocr": "=== OCR ===",
   "ocr_backend": "paddleocr",
   "paddleocr_lang": "ru",
   "hf_ocr_model": "microsoft/trocr-large-printed",
@@ -30,29 +30,32 @@
   "doctr_reco_arch": "crnn_vgg16_bn",
   "doctr_assume_straight_pages": true,
 
-  "//": "=== Группировка текста ===",
+  "//_grouping": "=== Группировка текста ===",
   "text_grouping_backend": "spatial",
   "merge_lines": true,
   "font_size_tolerance": 0.25,
 
-  "//": "=== Перевод ===",
+  "//_translation": "=== Перевод ===",
   "translation_backend": "ollama",
   "source_lang": "en",
   "target_lang": "ru",
   "hf_translation_model": "facebook/m2m100_1.2B",
   "argos_model_path": "./.argos/translate-en_ru-1_9.argosmodel",
   "googletrans_service_urls": ["translate.googleapis.com"],
+
+  "//_yandex_auth": "Секреты рекомендуется задавать через OCR_OVERLAY_YANDEX_API_KEY или OCR_OVERLAY_YANDEX_IAM_TOKEN.",
   "yandex_translate_endpoint": "https://translate.api.cloud.yandex.net/translate/v2/translate",
   "yandex_translate_folder_id": null,
   "yandex_translate_api_key": null,
   "yandex_translate_iam_token": null,
   "yandex_translate_timeout_s": 20.0,
-  "ollama_url": "192.168.92.2:11434",
+
+  "ollama_url": "127.0.0.1:11434",
   "ollama_model": "huihui_ai/hunyuan-mt-abliterated:latest",
-  "ollama_prompt": "Ты профессиональный переводчик. Переведи с английского на русский. Верни только перевод. Никаких примечаний,  пояснений, предложений или комментариев к тексту приводить не надо",
+  "ollama_prompt": "Ты профессиональный переводчик. Переведи с английского на русский. Верни только перевод без пояснений и комментариев.",
   "ollama_timeout_s": 60.0,
 
-  "//": "=== Размещение текста ===",
+  "//_rendering": "=== Размещение и вывод ===",
   "output_backend": "overlay",
   "overlay_close_delay_s": 1.0,
   "layout_backend": "linefit",
@@ -63,6 +66,6 @@
   "autowrap_multiline_font_scale": 0.5,
   "linefit_shrink_coeff": 0.95,
 
-  "//": "=== Логирование ===",
+  "//_logging": "=== Логирование ===",
   "log_level": "info"
 }

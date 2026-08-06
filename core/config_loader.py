@@ -1,102 +1,73 @@
-"""Модуль загрузки конфигурации из JSON файла.
+"""Загрузка и строгая проверка JSON-конфигурации."""
 
-Этот модуль предоставляет функциональность для загрузки пользовательских настроек
-из JSON файла и применения их к объекту AppConfig.
-
-Архитектура:
-- `core/config.py` содержит схему конфигурации и значения по умолчанию (AppConfig)
-- `config.json` в корне проекта содержит пользовательские переопределения
-- При запуске приложения загружается config.json (если существует) и применяются переопределения
-- По горячей клавише `hotkey_reload_config` можно перечитать config.json и применить
-  новые настройки без перезапуска приложения
-
-Особенности:
-- Если config.json не существует, используются значения по умолчанию из AppConfig
-- Неизвестные ключи в JSON игнорируются с предупреждением
-- Ключи, начинающиеся с "//", считаются комментариями и игнорируются
-- При ошибках загрузки используются значения по умолчанию
-"""
 from __future__ import annotations
 
 import json
-from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
 from core.config import AppConfig
+from core.config_schema import (
+    CURRENT_CONFIG_VERSION,
+    ConfigValidationError,
+    apply_environment_secrets,
+    validate_config,
+    validate_overrides,
+)
 from core.logger import get_logger
 
 
 def _apply_overrides(cfg: AppConfig, overrides: dict[str, Any]) -> AppConfig:
-    """Применяет переопределения из словаря к объекту конфигурации.
-    
-    Проходит по всем ключам в словаре overrides и устанавливает соответствующие
-    атрибуты в объекте cfg. Игнорирует неизвестные ключи и ключи-комментарии.
-    
-    Args:
-        cfg: Объект конфигурации AppConfig для применения переопределений
-        overrides: Словарь с переопределениями (ключ -> значение)
-    
-    Returns:
-        Объект cfg с применёнными переопределениями
-    
-    Примечания:
-        - Ключи, начинающиеся с "//", считаются комментариями и игнорируются
-        - Неизвестные ключи (не существующие в AppConfig) игнорируются с предупреждением
-        - При ошибках установки значения логируется предупреждение, но процесс продолжается
-    """
-    known = {f.name for f in fields(AppConfig)}
-    log = get_logger()
-    for k, v in overrides.items():
-        # Разрешаем ключи-комментарии в JSON (начинающиеся с "//")
-        if isinstance(k, str) and (k == "//" or k.startswith("//")):
+    """Применить уже проверенные значения к dataclass-конфигурации."""
+    for key, value in overrides.items():
+        if key == "schema_version" or key == "//" or key.startswith("//"):
             continue
-        if k not in known:
-            log.warn("config", f"Unknown config key in JSON ignored: {k!r}")
-            continue
-        try:
-            setattr(cfg, k, v)
-        except Exception as exc:  # noqa: BLE001
-            log.warn("config", f"Failed to apply config key {k!r}: {exc}")
+        setattr(cfg, key, value)
     return cfg
 
 
-def load_config_json(path: str | Path) -> AppConfig:
-    """Загружает конфигурацию из JSON файла с применением переопределений.
-    
-    Создаёт объект AppConfig со значениями по умолчанию, затем загружает JSON файл
-    (если он существует) и применяет переопределения из него.
-    
-    Args:
-        path: Путь к JSON файлу конфигурации (обычно "config.json" в корне проекта)
-    
-    Returns:
-        Объект AppConfig с применёнными переопределениями из JSON (если файл существует)
-        или со значениями по умолчанию (если файл не найден или произошла ошибка)
-    
-    Примечания:
-        - Если файл не существует, возвращается конфигурация со значениями по умолчанию
-        - Если JSON не является объектом (dict), используется конфигурация по умолчанию
-        - При ошибках парсинга JSON используется конфигурация по умолчанию
-        - Все ошибки логируются, но не прерывают выполнение
+def load_config_json(
+    path: str | Path, *, environ: dict[str, str] | None = None
+) -> AppConfig:
+    """Загрузить конфигурацию либо вернуть проверенные значения по умолчанию.
+
+    Отсутствующий файл допустим. Некорректный JSON, неизвестное поле или неверное
+    значение теперь считаются ошибкой запуска, а не молча заменяются defaults.
+    Это позволяет обнаружить опечатку непосредственно рядом с её причиной.
     """
     cfg = AppConfig()
-    p = Path(path)
+    source_path = Path(path)
     log = get_logger()
-    if not p.is_file():
-        log.info("config", f"Config file not found, using defaults: {str(p)!r}")
-        return cfg
+    data: dict[str, Any] = {}
 
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            log.warn("config", f"Config JSON must be an object/dict, got {type(data).__name__}. Using defaults.")
-            return cfg
+    if source_path.is_file():
+        try:
+            loaded = json.loads(source_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            error = ConfigValidationError([f"не удалось прочитать {source_path}: {exc}"])
+            log.error("config", str(error))
+            raise error from exc
+        if not isinstance(loaded, dict):
+            error = ConfigValidationError(
+                [f"корневое значение JSON должно быть объектом, получено {type(loaded).__name__}"]
+            )
+            log.error("config", str(error))
+            raise error
+        data = loaded
+        validate_overrides(data)
+        if "schema_version" not in data:
+            log.warn(
+                "config",
+                f"schema_version отсутствует; используется совместимый формат {CURRENT_CONFIG_VERSION}",
+            )
         _apply_overrides(cfg, data)
-        log.info("config", f"Config loaded from {str(p)!r}")
-        return cfg
-    except Exception as exc:  # noqa: BLE001
-        log.err("config", f"Failed to load config JSON {str(p)!r}: {exc}. Using defaults.")
-        return cfg
+    else:
+        log.info("config", f"Config file not found, using defaults: {str(source_path)!r}")
 
-
+    apply_environment_secrets(cfg, environ)
+    validate_config(cfg)
+    # Поле динамическое, чтобы не дублировать большую документированную AppConfig.
+    cfg.schema_version = CURRENT_CONFIG_VERSION
+    if source_path.is_file():
+        log.info("config", f"Config loaded from {str(source_path)!r}")
+    return cfg

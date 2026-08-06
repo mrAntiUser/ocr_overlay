@@ -1,182 +1,110 @@
-"""Абстрактные интерфейсы для всех модулей.
+"""Абстрактные контракты модулей OCR overlay.
 
-Этот модуль определяет абстрактные базовые классы (ABC) для всех модулей приложения.
-Каждый модуль должен реализовать соответствующий интерфейс, что обеспечивает
-единообразный API и возможность замены реализаций.
+Контроллер зависит только от этих интерфейсов, поэтому реализации захвата, OCR,
+перевода, размещения и вывода можно заменять независимо друг от друга. Пустые
+методы управления UI являются опциональными: файловому output backend не нужно
+создавать окно или обрабатывать отмену.
 """
+
 from abc import ABC, abstractmethod
-from typing import List
-from common.models import Screenshot, OCRResult, TextLayout, Rect
+from functools import wraps
+from typing import Callable, List
+
+from common.models import OCRResult, Rect, Screenshot, TextLayout
+from common.translation import TranslationBatchResult, normalize_translation_result
 
 
 class ScreenshotModule(ABC):
-    """Интерфейс модуля захвата скриншотов.
-    
-    Реализации должны уметь захватывать изображение окна по его дескриптору.
-    """
-    
+    """Модуль захвата изображения окна."""
+
     @abstractmethod
     def capture(self, window_handle: int) -> Screenshot:
-        """Захватывает скриншот указанного окна.
-        
-        Args:
-            window_handle: Дескриптор окна (HWND в Windows)
-        
-        Returns:
-            Объект Screenshot с захваченным изображением
-        
-        Raises:
-            RuntimeError: Если захват не удался
-        """
-        pass
+        """Захватить окно вместе с его экранными координатами."""
 
 
 class OCRModule(ABC):
-    """Интерфейс модуля распознавания текста (OCR).
-    
-    Реализации должны уметь распознавать текст на изображении и возвращать
-    текстовые элементы с их позициями.
-    """
-    
+    """Модуль распознавания текста на изображении."""
+
     @abstractmethod
     def recognize(self, screenshot: Screenshot) -> OCRResult:
-        """Распознаёт текст на скриншоте.
-        
-        Args:
-            screenshot: Скриншот для распознавания
-        
-        Returns:
-            OCRResult с распознанными текстовыми элементами и полным текстом
-        """
-        pass
+        """Вернуть распознанные элементы и объединённый текст."""
 
 
 class TextGroupingModule(ABC):
-    """Интерфейс модуля группировки текстовых элементов.
-    
-    Пост-OCR модуль, который группирует элементы OCR в блоки более высокого уровня
-    (строки/предложения/абзацы), сохраняя ограничивающие рамки для последующего
-    позиционирования оверлея.
-    
-    Группировка улучшает качество перевода, так как переводчик получает
-    более связный контекст вместо отдельных слов.
-    """
-    
+    """Модуль объединения OCR-элементов в связанные текстовые блоки."""
+
     @abstractmethod
     def group(self, screenshot: Screenshot, ocr_result: OCRResult) -> OCRResult:
-        """Группирует текстовые элементы OCR в блоки.
-        
-        Args:
-            screenshot: Исходный скриншот (для контекста)
-            ocr_result: Результат OCR с отдельными элементами
-        
-        Returns:
-            OCRResult с сгруппированными элементами (меньше элементов, больше текста в каждом)
-        """
-        pass
+        """Подготовить OCR-результат к пакетному переводу и размещению."""
 
 
 class TranslationModule(ABC):
-    """Интерфейс модуля перевода текста.
-    
-    Реализации должны уметь переводить список текстов с одного языка на другой.
+    """Модуль пакетного перевода со структурированным результатом.
+
+    Старые backend, возвращающие ``list[str]``, автоматически адаптируются при
+    создании подкласса. Это сохраняет совместимость Argos/HF и одновременно
+    гарантирует контроллеру точное число элементов, исходные индексы и статусы.
     """
-    
+
+    def __init_subclass__(cls, **kwargs) -> None:
+        super().__init_subclass__(**kwargs)
+        implementation = cls.__dict__.get("translate_batch")
+        if implementation is None or getattr(implementation, "_structured_result", False):
+            return
+
+        @wraps(implementation)
+        def structured(self, texts, source_lang, target_lang):
+            raw_result = implementation(self, texts, source_lang, target_lang)
+            return normalize_translation_result(
+                raw_result, texts, backend=cls.__name__
+            )
+
+        structured._structured_result = True
+        cls.translate_batch = structured
+
     @abstractmethod
     def translate_batch(
         self,
         texts: List[str],
         source_lang: str | None,
-        target_lang: str
-    ) -> List[str]:
-        """Переводит список текстов пакетно.
-        
-        Args:
-            texts: Список текстов для перевода
-            source_lang: Исходный язык (None = автоопределение, если поддерживается)
-            target_lang: Целевой язык
-        
-        Returns:
-            Список переведённых текстов в том же порядке, что и входные
-        
-        Raises:
-            RuntimeError: Если перевод не удался (например, отсутствует модель)
-        """
-        pass
+        target_lang: str,
+    ) -> TranslationBatchResult:
+        """Перевести строки, сохранив их исходные индексы и статусы."""
 
 
 class LayoutModule(ABC):
-    """Интерфейс модуля расчёта размещения текста.
-    
-    Реализации должны рассчитывать, как разместить переведённый текст
-    в ограничивающих рамках оригинального текста, включая переносы строк
-    и размер шрифта.
-    """
-    
+    """Модуль расчёта положения и размера переведённого текста."""
+
     @abstractmethod
     def calculate(
         self,
         screenshot: Screenshot,
         ocr_result: OCRResult,
-        translations: List[str]
+        translations: List[str],
     ) -> List[TextLayout]:
-        """Рассчитывает размещение переведённого текста.
-        
-        Args:
-            screenshot: Исходный скриншот (для контекста)
-            ocr_result: Результат OCR с ограничивающими рамками
-            translations: Список переведённых текстов (соответствует ocr_result.elements)
-        
-        Returns:
-            Список TextLayout с размещением текста для каждого элемента
-        """
-        pass
+        """Рассчитать размещение перевода внутри OCR-областей."""
 
 
 class RenderModule(ABC):
-    """Интерфейс модуля отрисовки результата.
-    
-    Реализации должны отрисовывать переведённый текст поверх исходного изображения
-    согласно рассчитанному размещению.
-    """
-    
+    """Модуль отрисовки рассчитанного layout поверх изображения."""
+
     @abstractmethod
     def render(self, screenshot: Screenshot, layouts: List[TextLayout]):
-        """Отрисовывает переведённый текст поверх скриншота.
-        
-        Args:
-            screenshot: Исходный скриншот
-            layouts: Список размещений текста для отрисовки
-        
-        Returns:
-            Изображение (numpy array BGR) с наложенным переведённым текстом
-        """
-        pass
+        """Вернуть итоговое изображение в формате backend renderer."""
 
 
 class OutputModule(ABC):
-    """Интерфейс модуля вывода результата.
-    
-    Реализации должны отображать или сохранять финальное изображение с переводом.
-    """
-    
+    """Модуль отображения или сохранения готового изображения."""
+
     @abstractmethod
     def show(self, image, window_rect: Rect | None):
-        """Отображает или сохраняет финальное изображение.
-        
-        Args:
-            image: Изображение с наложенным переводом (numpy array BGR)
-            window_rect: Прямоугольник окна для позиционирования (опционально)
-        """
-        pass
+        """Показать или сохранить результат обработки."""
 
-    def show_loading(self, window_rect: Rect | None):
-        """Показывает индикатор загрузки (опционально).
-        
-        Вызывается до начала обработки для информирования пользователя.
-        Реализация необязательна - базовый класс предоставляет пустую реализацию.
-        
-        Args:
-            window_rect: Прямоугольник окна для позиционирования индикатора
-        """
-        pass
+    def show_loading(self, window_rect: Rect | None) -> None:
+        """Показать индикатор обработки, если backend поддерживает UI."""
+
+    def set_cancel_callback(self, callback: Callable[[], None] | None) -> None:
+        """Задать обработчик пользовательской отмены из UI."""
+
+    def close(self, *, wait_s: float = 1.0, reset: bool = True) -> None:
+        """Закрыть постоянные UI-ресурсы, если они есть у backend."""

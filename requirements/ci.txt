@@ -1,0 +1,6 @@
+# Minimal platform-independent dependencies for logic tests.
+numpy==2.2.6
+opencv-python-headless==4.12.0.88
+Pillow==12.1.0
+requests==2.32.5
+-r dev.txt

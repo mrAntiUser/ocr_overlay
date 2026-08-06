@@ -1,0 +1,2 @@
+# The Tesseract executable must be installed separately and available in PATH.
+pytesseract==0.3.13
