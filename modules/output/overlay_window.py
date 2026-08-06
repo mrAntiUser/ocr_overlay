@@ -150,10 +150,11 @@ class OverlayWindow(OutputModule):
             win32con.WM_KEYDOWN: self._on_keydown,
             win32con.WM_LBUTTONDOWN: self._on_click,
             win32con.WM_KILLFOCUS: self._on_killfocus,
+            win32con.WM_SETCURSOR: self._on_setcursor,
             self.WM_UPDATE: self._on_update,
         }
         window_class.hInstance = self.hinst
-        window_class.hCursor = win32gui.LoadCursor(0, win32con.IDC_ARROW)
+        window_class.hCursor = 0
         window_class.hbrBackground = win32con.COLOR_WINDOW
         window_class.lpszClassName = self.class_name
         win32gui.RegisterClass(window_class)
@@ -203,6 +204,11 @@ class OverlayWindow(OutputModule):
             win32gui.DestroyWindow(hwnd)
             return 0
         return win32gui.DefWindowProc(hwnd, msg, wparam, lparam)
+
+    def _on_setcursor(self, hwnd, msg, wparam, lparam):
+        """Скрыть системный курсор над overlay-окном."""
+        ctypes.windll.user32.SetCursor(0)
+        return 1
 
     def _on_update(self, hwnd, msg, wparam, lparam):
         """Применить последний кадр в потоке, которому принадлежит HWND."""
@@ -425,3 +431,5 @@ class OverlayWindow(OutputModule):
         )
         self._close_timer.daemon = True
         self._close_timer.start()
+
+

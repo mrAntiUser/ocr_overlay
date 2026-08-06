@@ -88,6 +88,53 @@ def _get_monitor_rects() -> list[tuple[int, int, int, int]]:
     return [(x, y, x + w, y + h)]
 
 
+def _release_cursor_lock() -> None:
+    """Снять Win32-захват и ограничение курсора перед выбором региона."""
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        user32.ReleaseCapture()
+        user32.ClipCursor(None)
+    except Exception:
+        pass
+
+
+def _activate_selector_window(root) -> None:
+    """Поднять Tk-окно выбора региона и попытаться передать ему фокус."""
+    try:
+        import ctypes
+
+        hwnd = root.winfo_id()
+        user32 = ctypes.windll.user32
+        hwnd_topmost = -1
+        sw_show = 5
+        swp_nosize = 0x0001
+        swp_nomove = 0x0002
+        swp_showwindow = 0x0040
+
+        root.deiconify()
+        root.lift()
+        root.attributes("-topmost", True)
+        root.focus_force()
+        user32.ShowWindow(hwnd, sw_show)
+        user32.SetWindowPos(
+            hwnd,
+            hwnd_topmost,
+            0,
+            0,
+            0,
+            0,
+            swp_nomove | swp_nosize | swp_showwindow,
+        )
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+        user32.SetActiveWindow(hwnd)
+        user32.SetFocus(hwnd)
+    except Exception:
+        pass
+
+
 def _grab_screen_bgr() -> tuple[np.ndarray, Rect]:
     """Захватывает весь виртуальный экран как BGR numpy array.
     
@@ -202,6 +249,7 @@ class RegionSelector:
         from PIL import Image, ImageEnhance, ImageTk
 
         screen_bgr, screen_rect = _grab_screen_bgr()
+        _release_cursor_lock()
         h, w = screen_bgr.shape[:2]
         monitors = _get_monitor_rects()
 
@@ -220,12 +268,14 @@ class RegionSelector:
             "photo": None,
             "after_id": None,
         }
+        pending_after_ids: set[str] = set()
 
         root = tk.Tk()
         root.overrideredirect(True)
         root.attributes("-topmost", True)
         # Fullscreen over virtual screen
         root.geometry(f"{w}x{h}+{screen_rect.x}+{screen_rect.y}")
+        _release_cursor_lock()
 
         canvas = tk.Canvas(
             root,
@@ -296,16 +346,52 @@ class RegionSelector:
                 canvas.create_rectangle(x0, y0, x1, y1, outline="#00FF00", width=1)
             canvas.update_idletasks()
 
+        def _schedule_after(delay_ms: int, callback):
+            holder: dict[str, str] = {}
+
+            def wrapped() -> None:
+                after_id = holder.get("id")
+                if after_id is not None:
+                    pending_after_ids.discard(after_id)
+                if not state["done"]:
+                    callback()
+
+            after_id = root.after(delay_ms, wrapped)
+            holder["id"] = after_id
+            pending_after_ids.add(after_id)
+            return after_id
+
+        def _cancel_pending_after() -> None:
+            for after_id in list(pending_after_ids):
+                try:
+                    root.after_cancel(after_id)
+                except Exception:
+                    pass
+                pending_after_ids.discard(after_id)
+            state["after_id"] = None
+
+        def _destroy_root() -> None:
+            _cancel_pending_after()
+            try:
+                root.destroy()
+            except Exception:
+                pass
+
         def _schedule_render():
             if state["after_id"] is not None:
                 return
-            state["after_id"] = root.after(16, _render)  # ~60fps max
+            state["after_id"] = _schedule_after(16, _render)  # ~60fps max
+
+        def _cancel_selection() -> None:
+            if state["done"]:
+                return
+            state["cancelled"] = True
+            state["done"] = True
+            _destroy_root()
 
         def on_key(event):
             if event.keysym == "Escape":
-                state["cancelled"] = True
-                state["done"] = True
-                root.destroy()
+                _cancel_selection()
 
         def on_down(event):
             state["start"] = (int(event.x), int(event.y))
@@ -325,13 +411,14 @@ class RegionSelector:
             if state["start"] is None:
                 state["cancelled"] = True
                 state["done"] = True
-                root.destroy()
+                _destroy_root()
                 return
             state["end"] = (int(event.x), int(event.y))
             state["done"] = True
-            root.destroy()
+            _destroy_root()
 
         root.bind("<Escape>", on_key)
+
         canvas.bind("<Motion>", on_move)
         canvas.bind("<ButtonPress-1>", on_down)
         canvas.bind("<B1-Motion>", on_move)
@@ -341,8 +428,13 @@ class RegionSelector:
         state["photo"] = ImageTk.PhotoImage(pil_dim)
         canvas.create_image(0, 0, image=state["photo"], anchor="nw")
         _render()
+        _activate_selector_window(root)
+        _release_cursor_lock()
 
-        root.mainloop()
+        try:
+            root.mainloop()
+        finally:
+            _cancel_pending_after()
 
         if state["cancelled"]:
             return None
