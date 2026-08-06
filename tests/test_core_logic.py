@@ -18,6 +18,7 @@ from common.translation import (
 from core.config_loader import load_config_json
 from core.config_schema import ConfigValidationError
 from modules.layout.dummy import DummyLayout
+from modules.screenshot.dxcam_utils import dxcam_frame_to_bgr
 from modules.text_grouping.spatial import SpatialTextGrouping
 from modules.translation.ollama_translate import OllamaTranslator
 
@@ -63,6 +64,28 @@ class LayoutTests(unittest.TestCase):
         )
         self.assertEqual("".join(result[0].text.split()), "".join(source.split()))
         self.assertGreater(result[0].font_size, 0)
+
+
+class DxcamColorTests(unittest.TestCase):
+    def test_rgb_dxcam_frame_is_converted_to_bgr(self) -> None:
+        frame_rgb = np.array([[[10, 20, 30], [40, 50, 60]]], dtype=np.uint8)
+
+        result = dxcam_frame_to_bgr(frame_rgb, "RGB")
+
+        np.testing.assert_array_equal(
+            result,
+            np.array([[[30, 20, 10], [60, 50, 40]]], dtype=np.uint8),
+        )
+
+    def test_bgr_dxcam_frame_is_preserved_and_detached(self) -> None:
+        frame_bgr = np.array([[[30, 20, 10]]], dtype=np.uint8)
+
+        result = dxcam_frame_to_bgr(frame_bgr, "BGR")
+        frame_bgr[0, 0] = [1, 2, 3]
+
+        np.testing.assert_array_equal(
+            result, np.array([[[30, 20, 10]]], dtype=np.uint8)
+        )
 
 
 class MarkerTests(unittest.TestCase):
@@ -176,3 +199,4 @@ class ConfigLoaderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

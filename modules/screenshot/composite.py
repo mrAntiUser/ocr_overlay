@@ -17,6 +17,7 @@ import win32ui
 
 from common.interfaces import ScreenshotModule
 from common.models import Rect, Screenshot
+from modules.screenshot.dxcam_utils import create_dxcam_bgr, dxcam_frame_to_bgr
 
 PW_RENDERFULLCONTENT = getattr(win32con, "PW_RENDERFULLCONTENT", 0x00000002)
 
@@ -35,12 +36,14 @@ def _capture_dxcam(hwnd: int) -> Optional[Screenshot]:
 
     camera = None
     try:
-        camera = dxcam.create(region=(left, top, right, bottom), output_idx=0)
+        camera, output_color = create_dxcam_bgr(
+            dxcam, region=(left, top, right, bottom), output_idx=0
+        )
         frame = camera.grab()
         if frame is None:
             return None
         # copy() отделяет массив от внутреннего буфера dxcam до release камеры.
-        image = np.asarray(frame)[..., :3].copy()
+        image = dxcam_frame_to_bgr(frame, output_color)
         return Screenshot(image, width, height, 1.0, Rect(left, top, width, height))
     except Exception:
         return None

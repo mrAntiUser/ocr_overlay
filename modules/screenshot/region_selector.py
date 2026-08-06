@@ -28,6 +28,7 @@ from typing import Optional, Tuple
 import numpy as np
 
 from common.models import Rect
+from modules.screenshot.dxcam_utils import create_dxcam_bgr, dxcam_frame_to_bgr
 
 
 def _get_virtual_screen_bounds() -> tuple[int, int, int, int]:
@@ -115,11 +116,13 @@ def _grab_screen_bgr() -> tuple[np.ndarray, Rect]:
 
         cam = None
         try:
-            cam = dxcam.create(region=(x, y, x + w, y + h), output_idx=0)
+            cam, output_color = create_dxcam_bgr(
+                dxcam, region=(x, y, x + w, y + h), output_idx=0
+            )
             setattr(cam, "is_capturing", False)
             frame = cam.grab()
             if frame is not None:
-                img = np.array(frame)[..., :3]  # BGRA -> BGR
+                img = dxcam_frame_to_bgr(frame, output_color)
                 return img, Rect(x=x, y=y, width=w, height=h)
         finally:
             if cam:
